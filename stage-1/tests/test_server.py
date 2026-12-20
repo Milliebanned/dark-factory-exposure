@@ -27,9 +27,13 @@ class Server(unittest.TestCase):
         self.directory = tempfile.mkdtemp(prefix="exposure-server-")
         self.start()
 
+    # Alpine's C library gives a thread 128 KiB of stack, far less than a developer
+    # machine does, so the server is run under that limit here.
+    LAUNCH = "import threading; threading.stack_size(131072); from exposure.__main__ import main; main()"
+
     def start(self):
         env = {**os.environ, "PORT": str(self.port), "DATA_DIR": self.directory, "PYTHONDONTWRITEBYTECODE": "1"}
-        self.process = subprocess.Popen([sys.executable, "-m", "exposure"], cwd=ROOT, env=env)
+        self.process = subprocess.Popen([sys.executable, "-c", self.LAUNCH], cwd=ROOT, env=env)
         for _ in range(200):
             try:
                 if self.send("GET", "/health")[0] == 200:
@@ -69,6 +73,27 @@ class Server(unittest.TestCase):
             status, raw = self.send(method, path, body)
             self.assertIn(status, (404, 422))
             self.assertIn("error", json.loads(raw))
+
+    def test_deeply_nested_bodies_are_refused_not_fatal(self):
+        self.assertEqual(self.send("POST", "/_test/reset", json.dumps(fleet()))[0], 204)
+        deep = "[" * 20000
+        nested_import = '{"data":' + "[" * 7000 + "]" * 7000 + ',"digest":"x","format":"exposure-export-1"}'
+        requests = [
+            ("/_test/reset", deep, {}),
+            ("/_test/import", nested_import, {}),
+            ("/_test/import", '{"a":' * 50000, {}),
+            ("/releases", deep, {"Authorization": "Bearer feed", "Idempotency-Key": "deep"}),
+        ]
+        for path, body, headers in requests:
+            status, raw = self.send("POST", path, body, headers)
+            self.assertEqual((status, json.loads(raw)["error"]["code"]), (422, "validation_failed"), path)
+        self.assertEqual(self.send("POST", "/releases", deep)[0], 401)
+        self.assertEqual(self.send("GET", "/health")[0], 200)
+
+    def test_brackets_inside_text_do_not_count_as_nesting(self):
+        world = fleet()
+        world["ops_token"] = 'quote " then ' + "[{" * 100 + " back\\slash"
+        self.assertEqual(self.send("POST", "/_test/reset", json.dumps(world))[0], 204)
 
     def test_chunked_and_expect_continue(self):
         status, _ = self.send("POST", "/_test/reset", iter([json.dumps(fleet()).encode()]))

@@ -40,6 +40,6 @@ def restore(document):
         replies = [(*row[:5], base64.b64decode(row[5], validate=True)) for row in data["replies"]]
         state = State()
         state.apply(records)
-    except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         raise refusal from None
     return state, records, replies

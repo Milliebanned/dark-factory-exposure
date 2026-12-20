@@ -10,14 +10,45 @@ _PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
+# No body this service takes is nested more than eight deep. The limit is checked before
+# parsing because the parser recurses in C, and on a small thread stack deep nesting ends
+# the process instead of raising.
+MAX_DEPTH = 32
+
+_ESCAPE = re.compile(rb"\\.", re.DOTALL)
+_QUOTED = re.compile(rb'"[^"]*"?')  # closed or not, which keeps the scan linear
+_NOT_STRUCTURE = bytes(sorted(set(range(256)) - set(b'[]{}"')))
+
+
+def _too_deep(raw):
+    if raw.count(b"[") + raw.count(b"{") <= MAX_DEPTH:
+        return False
+    if b"\\" in raw:
+        raw = _ESCAPE.sub(b"", raw)
+    # Only brackets and quotes matter. Dropping two adjacent quotes leaves every other
+    # byte on the same side of a string, and leaves few strings for the pattern to remove.
+    brackets = _QUOTED.sub(b"", raw.translate(None, _NOT_STRUCTURE).replace(b'""', b""))
+    depth = 0
+    for byte in brackets:
+        if byte in b"[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        else:
+            depth -= 1
+    return False
+
+
 def _reject_constant(_text):
     raise ValueError("not JSON")
 
 
 def parse_json(raw):
+    if _too_deep(raw):
+        raise invalid("body is nested too deeply")
     try:
         return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
-    except (ValueError, RecursionError):
+    except ValueError:
         raise invalid("body is not valid JSON") from None
 
 
