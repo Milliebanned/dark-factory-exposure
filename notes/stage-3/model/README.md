@@ -32,8 +32,9 @@ the stage-1 and stage-2 text and rulings) only. It does not read product source.
 
 ## Checked (model alone)
 
-- model-vs-model stage 3 seeds 1-5: `{"status":"match","steps":234}` each; stage 2 seed
-  1-2 `139` steps; stage 1 seed 1 `120` steps.
+- model-vs-model stage 3 seeds 1-20: `{"status":"match","steps":234}` each; stage 2 seed
+  1-2 `139` steps; stage 1 seed 1 `120` steps. Stage-3 extra plans use fresh days so
+  earlier seeded plans never collide.
 - Dependency example (app/worker require libz): plans with slots 0/1 leave the exposure
   open (no set fits), slots 2 close it with `{app 2.0.0, libz 1.2.0}`, slots 3 add
   `worker 2.0.0` for the second exposure; `via` is `["app","worker"]`.

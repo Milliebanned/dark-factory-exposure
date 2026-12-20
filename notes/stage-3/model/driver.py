@@ -739,54 +739,17 @@ class Driver:
         self.expect("s3-asof-order-exp", "GET", "/exposures?deployment_id=d9&as_of=x", token=ops, status=422)
         self.expect("s3-asof-order-dep", "GET", "/deployments/d9?as_of=x", token=ops, status=404)
         self.expect("s3-asof-order-dep2", "GET", "/deployments/d1?as_of=x", token=ops, status=422)
-        # window day for d2: day % 7 in [1, 4]
-        plan_day = d0
-        while plan_day % 7 not in (1, 4):
-            plan_day += 1
-        if plan_day > self.highest:
-            # advance with a harmless change at plan_day
-            self.expect("s3-advance", "POST", "/deployments/d1/changes",
-                        {"day": plan_day, "criticality": 3}, token=ops,
-                        headers={"Idempotency-Key": "s3-advance"}, status=200)
-            self.bump(plan_day)
+        # plans with 1, 2, 3 slots on the dependency state; each on its own fresh day
+        for slots in (1, 2, 3):
+            pday = self.highest + 1
+            while pday % 7 not in (1, 4):
+                pday += 1
+            self.expect("s3-adv-%d" % slots, "POST", "/deployments/d1/changes",
+                        {"day": pday, "criticality": 3}, token=ops,
+                        headers={"Idempotency-Key": "s3-adv-%d" % slots}, status=200)
+            self.bump(pday)
             if self.failed:
                 return
-        # plans with 1, 2, 3 slots on the dependency state
-        for slots in (1, 2, 3):
-            pday = plan_day if slots == 1 else self.highest
-            if slots > 1:
-                # find a fresh day with d2 window and advance to it if needed
-                pday = self.highest
-                while pday % 7 not in (1, 4):
-                    pday += 1
-                if pday > self.highest:
-                    self.expect("s3-adv-%d" % slots, "POST", "/deployments/d1/changes",
-                                {"day": pday, "criticality": 3}, token=ops,
-                                headers={"Idempotency-Key": "s3-adv-%d" % slots}, status=200)
-                    self.bump(pday)
-                    if self.failed:
-                        return
-                else:
-                    # same day already planned: advance a week
-                    pday = self.highest + 7
-                    pday -= (pday % 7)
-                    pday += 1
-                    if pday <= self.highest:
-                        pday += 7
-                    self.expect("s3-adv-%d" % slots, "POST", "/deployments/d1/changes",
-                                {"day": pday, "criticality": 3}, token=ops,
-                                headers={"Idempotency-Key": "s3-adv-%d" % slots}, status=200)
-                    self.bump(pday)
-                    if self.failed:
-                        return
-                    while pday % 7 not in (1, 4):
-                        pday += 1
-                        self.expect("s3-adv2-%d" % slots, "POST", "/deployments/d1/changes",
-                                    {"day": pday, "criticality": 3}, token=ops,
-                                    headers={"Idempotency-Key": "s3-adv2-%d-%d" % (slots, pday)}, status=200)
-                        self.bump(pday)
-                        if self.failed:
-                            return
             self.expect("s3-plan-%d" % slots, "POST", "/plans", {"day": pday, "slots": slots},
                         token=ops, headers={"Idempotency-Key": "s3-plan-%d" % slots}, status=201, kind="plan")
             if self.failed:
