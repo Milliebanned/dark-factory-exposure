@@ -143,6 +143,17 @@ class Transfer(Base):
             self.assertEqual(client.get("/exposures", "ops"), self.c.get("/exposures", "ops"))
             self.assertEqual(client.get("/summary", "ops"), self.c.get("/summary", "ops"))
 
+    def test_awkward_keys_and_an_empty_service_travel(self):
+        empty = self.c.get("/_test/export", None)[1]
+        other = Client()
+        self.assertEqual(other.call("POST", "/_test/import", body=empty)[0], 204)
+        body = {"package": "libz", "version": "1.0.0", "day": 0}
+        key = 'a "quoted" \\ key, \u00e9 [ {'
+        first = self.c.post("/releases", "feed", body, key=key)
+        document = self.c.get("/_test/export", None)[1]
+        self.assertEqual(other.call("POST", "/_test/import", body=document)[0], 204)
+        self.assertEqual(other.post("/releases", "feed", body, key=key), first)
+
     def test_foreign_or_edited_documents_change_nothing(self):
         document = self.c.get("/_test/export", None)[1]
         edited = {**document, "data": {**document["data"], "records": document["data"]["records"][1:]}}

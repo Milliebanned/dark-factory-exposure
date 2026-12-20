@@ -1,9 +1,11 @@
 """SQLite holds every record and every remembered reply.
 
 A write and the reply that reports it are one transaction, synced to disk before the
-reply is sent, so a hard kill can never separate them.
+reply is sent, so a hard kill can never separate them. A remembered reply is kept as the
+JSON row an export carries, so that an export is a concatenation SQLite does itself.
 """
 
+import base64
 import json
 import sqlite3
 import zlib
@@ -16,10 +18,15 @@ CREATE TABLE IF NOT EXISTS records (
     kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
     PRIMARY KEY (kind, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replies (
-    caller TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL,
-    body TEXT NOT NULL, status INTEGER NOT NULL, response BLOB NOT NULL,
+    caller TEXT NOT NULL, key TEXT NOT NULL, row TEXT NOT NULL,
     PRIMARY KEY (caller, key));
 """
+
+# Record keys are ids, names, versions, digests and day numbers, none of which holds a
+# character JSON would escape; values are stored as canonical JSON already.
+_RECORD_ROWS = """SELECT CAST(group_concat('["' || kind || '","' || key || '",' || value || ']') AS BLOB)
+                  FROM records"""
+_REPLY_ROWS = "SELECT CAST(group_concat(row) AS BLOB) FROM replies"
 
 
 def canonical(value):
@@ -46,10 +53,12 @@ class Store:
         return rows
 
     def reply(self, caller, key):
-        found = self.db.execute(
-            "SELECT path, body, status, response FROM replies WHERE caller = ? AND key = ?", (caller, key)
-        ).fetchone()
-        return found and (*found[:3], zlib.decompress(found[3]).decode("ascii"))
+        """(path, body fingerprint, status, response text) of an earlier request, or None."""
+        found = self.db.execute("SELECT row FROM replies WHERE caller = ? AND key = ?", (caller, key)).fetchone()
+        if found is None:
+            return None
+        _caller, _key, path, fingerprint, status, packed = json.loads(found[0])
+        return path, fingerprint, status, zlib.decompress(base64.b64decode(packed)).decode("ascii")
 
     def commit(self, records, reply=None):
         with self._transaction():
@@ -60,11 +69,11 @@ class Store:
                     self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?)", (kind, key, canonical(value)))
             if reply is not None:
                 *head, response = reply
-                packed = zlib.compress(response.encode("ascii"), 1)
-                self.db.execute("INSERT INTO replies VALUES (?, ?, ?, ?, ?, ?)", (*head, packed))
+                packed = base64.b64encode(zlib.compress(response.encode("ascii"), 1)).decode("ascii")
+                self.db.execute("INSERT INTO replies VALUES (?, ?, ?)", (*head[:2], canonical([*head, packed])))
 
     def replace(self, records, replies):
-        """Swap the whole content; `records` holds (kind, key, value) triples."""
+        """Swap the whole content; records are (kind, key, value), replies are exported rows."""
         with self._transaction():
             self.db.execute("DELETE FROM records")
             self.db.execute("DELETE FROM replies")
@@ -72,14 +81,16 @@ class Store:
                 "INSERT INTO records VALUES (?, ?, ?)",
                 ((kind, key, canonical(value)) for kind, key, value in records),
             )
-            self.db.executemany("INSERT INTO replies VALUES (?, ?, ?, ?, ?, ?)", replies)
+            self.db.executemany(
+                "INSERT INTO replies VALUES (?, ?, ?)", ((row[0], row[1], canonical(row)) for row in replies)
+            )
 
     def snapshot(self):
-        """All rows as of one moment, read without holding up writers."""
+        """The record rows and reply rows as JSON bytes, as of one moment, without holding up writers."""
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            records = db.execute("SELECT kind, key, value FROM records").fetchall()
-            replies = db.execute("SELECT caller, key, path, body, status, response FROM replies").fetchall()
+            records = db.execute(_RECORD_ROWS).fetchone()[0] or b""
+            replies = db.execute(_REPLY_ROWS).fetchone()[0] or b""
             db.execute("COMMIT")
         return records, replies
 
