@@ -84,6 +84,31 @@ class Ecosystems(Base):
         self.assertEqual(sorted((u["deployment_id"], u["ecosystem"]) for u in upgrades), [("d1", "wren"), ("d2", "wren")])
 
 
+class Transfer(Base):
+    def test_yanks_and_freezes_travel_with_an_export(self):
+        for version in ("1.0-1", "2.0~rc1-1", "1:0.1+a"):
+            self.release("crane", "libz", version)
+        self.run_packages("d1", ("crane", "libz", "1.0-1"))
+        self.advise("A", "crane", "libz", "1:0.1+a")
+        yank = {"ecosystem": "crane", "package": "libz", "version": "1:0.1+a", "day": 0}
+        freeze = {"deployment_id": "d1", "from": 3, "until": 3, "day": 0}
+        self.assertEqual(self.c.post("/yanks", "feed", yank)[0], 200)
+        frozen = self.c.post("/freezes", "team-one", freeze, key="f")
+        document = self.c.get("/_test/export", None)[1]
+        other = Client()
+        self.assertEqual(other.call("POST", "/_test/import", body=document)[0], 204)
+        for client in (other, Client(self.c.directory)):
+            self.assertEqual(client.post("/freezes", "team-one", freeze, key="f"), frozen)
+            self.code(client.post("/yanks", "feed", yank), 409, "already_yanked")
+            self.assertEqual(client.plan(3, 9)[1]["plan"]["upgrades"], [])
+            self.assertEqual(client.plan(7, 9)[1]["plan"]["upgrades"], [])  # the only fix is yanked
+
+    def test_each_team_has_its_own_retry_keys(self):
+        first = self.c.post("/freezes", "team-one", {"deployment_id": "d1", "from": 1, "until": 2, "day": 0}, key="k")
+        second = self.c.post("/freezes", "team-two", {"deployment_id": "d2", "from": 1, "until": 2, "day": 0}, key="k")
+        self.assertEqual((first[0], second[0]), (201, 201))
+
+
 def inside(ranges, n):
     return any((low is None or n >= low) and (high is None or n < high) for low, high in ranges)
 
