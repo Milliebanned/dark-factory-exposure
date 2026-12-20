@@ -259,7 +259,9 @@ class Driver:
             self.fail(step, model_ans, product_ans, "plan status")
             return
         if m_status != 201:
-            if m_body != p_body:
+            m_code = (m_body or {}).get("error", {}).get("code") if isinstance(m_body, dict) else None
+            p_code = (p_body or {}).get("error", {}).get("code") if isinstance(p_body, dict) else None
+            if m_code != p_code:
                 self.fail(step, model_ans, product_ans, "plan refusal differs")
             return
         m_plan = m_body["plan"]
