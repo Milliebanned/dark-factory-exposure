@@ -9,3 +9,4 @@
 - Times (UTC, 2026-12-20): opened 11:03, capacity stop 11:09 to 15:02, first candidate 15:16, BLOCK 15:43, second candidate 16:07, PASS 16:31
 
 `stage-2/` does not change after this point.
+- Modeler (other provider), independent comparison on the accepted revision: 20 seeds, no divergence (commit 92c296d, notes/stage-2/model/findings-stage2.md)
