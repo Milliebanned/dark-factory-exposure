@@ -12,3 +12,8 @@ R9. GET /exposures: unknown query parameters are ignored. Format of limit/after 
 R10. Unknown route, or a method a path does not offer, is 404 not_found in the error envelope. Every response, including unexpected failures, uses the envelope.
 R11. An export carries enough to detect that the service produced it (format marker plus a digest over the content, valid in a fresh container of the same image). An edited, truncated or foreign document is 422 and changes nothing.
 R12. Scratch copies, plants, temporary clones and locks go only in a new folder under /Users/Apple/startfield/band-work/checks/ (the job allows writing nowhere else outside the result repository).
+R13. Idempotency-Key "1 to 200 characters" (§12): header values are octets, so each byte is one character. (From builder's handoff of a5ce728.)
+R14. /tokens with a `team_id` that breaks the §3 id pattern is 422 (a value out of range, §4), not 404.
+R15. A range object carries both `introduced` and `fixed` (null allowed); leaving one out is 422 ("a missing field", §4).
+R16. GET /_test/export is held to 1 s: §2 gives 10 s only to reset and import.
+R17. A plan may spend spare slots on packages with no open exposure, if each upgrade obeys rule 3. Rule 4 sets only a minimum. A model must not report such an upgrade as a divergence.
