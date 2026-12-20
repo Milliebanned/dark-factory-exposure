@@ -1,0 +1,148 @@
+"""The in-memory picture of the fleet, built only from stored records.
+
+A record is (kind, key, value). `apply` is the single way the picture changes, so what
+is in memory after a write is what a restart or an import rebuilds. A value of None
+removes the record (only exposures are ever removed).
+"""
+
+import bisect
+
+from . import versions
+
+# Load order: a record may refer to records of an earlier kind.
+KINDS = ("meta", "team", "token", "deployment", "release", "advisory", "exposure", "plan")
+
+
+class Deployment:
+    def __init__(self, deployment_id):
+        self.id = deployment_id
+        self.team_id = None
+        self.criticality = 0
+        self.windows = []
+        self.packages = {}  # package -> version text
+        self.last_scan_day = None
+        self.exposures = {}  # advisory_id -> (opened_day, fix_by)
+        self.summary = None  # cached totals, see queries.summary
+
+
+class Advisory:
+    def __init__(self, advisory_id, value):
+        self.id = advisory_id
+        self.package = value["package"]
+        self.ranges = value["ranges"]
+        self.bounds = versions.intervals(value["ranges"])
+        self.severity = value["severity"]
+        self.likelihood = value["likelihood"]
+        self.published_day = value["published_day"]
+        self.exploited_day = value["exploited_day"]
+
+    def record(self):
+        return {
+            "package": self.package,
+            "ranges": self.ranges,
+            "severity": self.severity,
+            "likelihood": self.likelihood,
+            "published_day": self.published_day,
+            "exploited_day": self.exploited_day,
+        }
+
+    def contains(self, version):
+        return versions.contains(self.bounds, version)
+
+
+class Package:
+    def __init__(self):
+        self.releases = []  # sorted (version tuple, version text)
+        self.advisories = {}  # advisory_id -> Advisory
+        self.targets = {}  # planner cache, cleared when releases or advisories change
+        self.ranking = None
+
+    def changed(self):
+        self.targets.clear()
+        self.ranking = None
+
+
+class State:
+    def __init__(self):
+        self.day = 0
+        self.teams = set()
+        self.tokens = {}  # token digest -> {"role", "team_id", "active"}
+        self.deployments = {}
+        self.deployment_ids = []  # sorted
+        self.releases = set()  # (package, version text)
+        self.packages = {}
+        self.advisories = {}
+        self.planned_days = set()
+
+    def package(self, name):
+        found = self.packages.get(name)
+        if found is None:
+            found = self.packages[name] = Package()
+        return found
+
+    def apply(self, records):
+        for kind, key, value in records:
+            getattr(self, "_apply_" + kind)(key, value)
+
+    def _apply_meta(self, key, value):
+        self.day = value
+
+    def _apply_team(self, key, value):
+        self.teams.add(key)
+
+    def _apply_token(self, key, value):
+        self.tokens[key] = value
+
+    def _apply_deployment(self, key, value):
+        deployment = self.deployments.get(key)
+        if deployment is None:
+            deployment = self.deployments[key] = Deployment(key)
+            bisect.insort(self.deployment_ids, key)
+        deployment.team_id = value["team_id"]
+        deployment.criticality = value["criticality"]
+        deployment.windows = value["windows"]
+        deployment.packages = value["packages"]
+        deployment.last_scan_day = value["last_scan_day"]
+        deployment.summary = None
+
+    def _apply_release(self, key, value):
+        name, text = key.split(" ")
+        self.releases.add((name, text))
+        package = self.package(name)
+        bisect.insort(package.releases, (versions.parse(text), text))
+        package.changed()
+
+    def _apply_advisory(self, key, value):
+        advisory = Advisory(key, value)
+        known = key in self.advisories
+        self.advisories[key] = advisory
+        package = self.package(advisory.package)
+        package.advisories[key] = advisory
+        package.changed()
+        if known:
+            for deployment in self.deployments.values():
+                deployment.summary = None
+
+    def _apply_exposure(self, key, value):
+        deployment_id, advisory_id = key.split("/")
+        deployment = self.deployments[deployment_id]
+        if value is None:
+            deployment.exposures.pop(advisory_id, None)
+        else:
+            deployment.exposures[advisory_id] = (value["opened_day"], value["fix_by"])
+        deployment.summary = None
+
+    def _apply_plan(self, key, value):
+        self.planned_days.add(int(key))
+
+
+def deployment_record(deployment, **changes):
+    record = {
+        "team_id": deployment.team_id,
+        "criticality": deployment.criticality,
+        "windows": deployment.windows,
+        "packages": deployment.packages,
+        "last_scan_day": deployment.last_scan_day,
+    }
+    record.update(changes)
+    return record
