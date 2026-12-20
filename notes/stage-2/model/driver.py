@@ -509,10 +509,12 @@ class Driver:
             return
         reset_body = self.reset_body()
         self.expect("reset-before-import", "POST", "/_test/reset", reset_body, status=204)
-        self.expect("import-model", "POST", "/_test/import", model_export, kind="import_own")
-        if self.failed:
+        m_import_status, m_import_body = self.model.request("POST", "/_test/import", model_export)
+        p_import_status, p_import_body = self.product.request("POST", "/_test/import", product_export)
+        self.log({"label": "import-own-exports", "method": "POST", "path": "/_test/import", "kind": "import_own", "body": None, "raw": None, "token": None, "headers": None})
+        if m_import_status != 204 or p_import_status != 204:
+            self.fail({"label": "import-own-exports", "method": "POST", "path": "/_test/import", "kind": "import_own", "body": None, "raw": None, "token": None, "headers": None}, [m_import_status, m_import_body], [p_import_status, p_import_body], "import status")
             return
-        self.product.request("POST", "/_test/import", product_export)
         if self.stage >= 2:
             self.expect("import-mutated", "POST", "/_test/import", {**model_export, "marker": "changed"}, kind="import_check", status=422)
         self.expect("after-import-summary", "GET", "/summary", token=self.tokens["ops"], status=200)
