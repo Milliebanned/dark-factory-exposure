@@ -177,7 +177,7 @@ class Service:
         return transfer.export(*self.store.snapshot())
 
     def load_export(self, raw):
-        state, records, replies = transfer.restore(validation.parse_json(raw))
+        state, records, replies = transfer.restore(raw)
         with self.lock:
             try:
                 self.store.replace(records, replies)

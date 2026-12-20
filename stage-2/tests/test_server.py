@@ -90,6 +90,27 @@ class Server(unittest.TestCase):
         self.assertEqual(self.send("POST", "/releases", deep)[0], 401)
         self.assertEqual(self.send("GET", "/health")[0], 200)
 
+    def test_oversized_and_crowded_bodies_are_refused_not_fatal(self):
+        self.assertEqual(self.send("POST", "/_test/reset", json.dumps(fleet()))[0], 204)
+        big = b" " * (9 * 1024 * 1024)
+        crowded = b"[" + b"{}," * 4_100_000 + b"{}]"
+        for path, body in (("/_test/reset", big), ("/_test/import", crowded)):
+            status, raw = self.send("POST", path, body)
+            self.assertEqual((status, json.loads(raw)["error"]["code"]), (422, "validation_failed"), path)
+        headers = {"Authorization": "Bearer feed", "Idempotency-Key": "big"}
+        self.assertEqual(self.send("POST", "/releases", big, headers)[0], 422)
+        self.assertEqual(self.send("POST", "/releases", big)[0], 401)
+        self.assertEqual(self.send("POST", "/releases", iter([big]), headers)[0], 422)
+        self.assertEqual(self.send("GET", "/health")[0], 200)
+
+    def test_an_export_imports_as_written_or_rewritten_but_not_edited(self):
+        self.assertEqual(self.send("POST", "/_test/reset", json.dumps(fleet()))[0], 204)
+        status, document = self.send("GET", "/_test/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.send("POST", "/_test/import", document)[0], 204)
+        self.assertEqual(self.send("POST", "/_test/import", json.dumps(json.loads(document), indent=2))[0], 204)
+        self.assertEqual(self.send("POST", "/_test/import", document.replace(b"t1", b"t9"))[0], 422)
+
     def test_brackets_inside_text_do_not_count_as_nesting(self):
         world = fleet()
         world["ops_token"] = 'quote " then ' + "[{" * 100 + " back\\slash"
