@@ -12,6 +12,8 @@ ROUTES = [
     ("GET", ("_test", "export"), "export"),
     ("POST", ("_test", "import"), "load"),
     ("POST", ("releases",), "release"),
+    ("POST", ("yanks",), "yank"),
+    ("POST", ("freezes",), "freeze"),
     ("POST", ("advisories",), "advisory"),
     ("POST", ("advisories", "*", "exploited"), "exploited"),
     ("GET", ("advisories", "*"), "get_advisory"),

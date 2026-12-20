@@ -3,12 +3,11 @@
 import hashlib
 import threading
 
-from . import bodies, commands, queries, transfer, validation
+from . import bodies, commands, queries, transfer, validation, versions
 from .errors import ApiError, conflict, invalid, not_found
 from .state import State
 from .storage import Store, canonical
 from .tokens import digest
-from .versions import parse
 
 
 class Service:
@@ -72,11 +71,14 @@ class Service:
         with self.lock:
             caller = self.authenticate(authorization, ("ops", "team"))
             limit, after = _page(query)
+            ecosystem = query.get("ecosystem")
+            if ecosystem is not None and ecosystem not in versions.ECOSYSTEMS:
+                raise invalid("unknown ecosystem")
             deployment_id = query.get("deployment_id")
             if deployment_id is not None:
                 self.visible_deployment(caller, deployment_id)
             team_id = caller["team_id"] if caller["role"] == "team" else None
-            return queries.exposures(self.state, team_id, deployment_id, limit, after)
+            return queries.exposures(self.state, team_id, deployment_id, ecosystem, limit, after)
 
     def get_summary(self, authorization):
         with self.lock:
@@ -94,14 +96,14 @@ class Service:
 
         Order: token, permission, path ids, body, repeated key, stale day, state.
         """
-        command, check, role = WRITES[operation]
+        command, check, roles = WRITES[operation]
         try:
             body, unreadable = validation.parse_json(raw), None
         except ApiError as error:
             body, unreadable = None, error
 
         with self.lock:
-            held = self.authenticate(authorization, (role,))
+            held = self.authenticate(authorization, roles)
             if operation == "exploited":
                 self._require_advisory(target)
             elif operation in ("scan", "change"):
@@ -112,7 +114,9 @@ class Service:
             if key is None or not 1 <= len(key) <= 200:
                 raise invalid("Idempotency-Key must be 1 to 200 characters")
 
-            caller = held["role"]
+            caller = held["role"] if held["team_id"] is None else f"team:{held['team_id']}"
+            if operation == "freeze":
+                target = held  # which deployments it may name depends on who asks
             fingerprint = hashlib.sha256(canonical(body).encode("ascii")).hexdigest()
             earlier = self.store.reply(caller, key)
             if earlier is not None:
@@ -182,15 +186,17 @@ class Service:
             self.state = state
 
 
-# operation: (command, body check, the one role that may make it)
+# operation: (command, body check, the roles that may make it)
 WRITES = {
-    "release": (commands.release, bodies.release, "feed"),
-    "advisory": (commands.advisory, bodies.advisory, "feed"),
-    "exploited": (commands.exploited, bodies.exploited, "feed"),
-    "scan": (commands.scan, bodies.scan, "scanner"),
-    "change": (commands.change, bodies.change, "ops"),
-    "token": (commands.new_token, bodies.token, "ops"),
-    "plan": (commands.plan, bodies.plan, "ops"),
+    "release": (commands.release, bodies.release, ("feed",)),
+    "yank": (commands.yank, bodies.yank, ("feed",)),
+    "advisory": (commands.advisory, bodies.advisory, ("feed",)),
+    "exploited": (commands.exploited, bodies.exploited, ("feed",)),
+    "scan": (commands.scan, bodies.scan, ("scanner",)),
+    "change": (commands.change, bodies.change, ("ops",)),
+    "freeze": (commands.freeze, bodies.freeze, ("ops", "team")),
+    "token": (commands.new_token, bodies.token, ("ops",)),
+    "plan": (commands.plan, bodies.plan, ("ops",)),
 }
 
 

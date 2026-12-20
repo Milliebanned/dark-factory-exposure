@@ -5,28 +5,58 @@ None of them mutates the state: the caller stores the records and then applies t
 State refusals are raised as ApiError.
 """
 
-from . import planner, views
+from . import packages, planner, views
 from .errors import conflict, not_found
+from .packages import identity
 from .risk import fix_by
 from .state import Advisory, deployment_record
 from .tokens import digest
 from .versions import parse
 
 
+def _named(body):
+    """The package and version key a validated body names."""
+    ecosystem = body.get("ecosystem", "plain")
+    return identity(ecosystem, body["package"]), parse(ecosystem, body["version"])
+
+
 def release(state, body, _target):
-    name, version, day = body["package"], body["version"], body["day"]
+    name, version = _named(body)
+    text, day = body["version"], body["day"]
     if (name, version) in state.releases:
         raise conflict("already_released")
-    answer = {"release": {"package": name, "version": version, "day": day}}
-    return 201, answer, [("release", f"{name} {version}", {"day": day})]
+    answer = {"release": {**packages.fields(name), "version": text, "day": day}}
+    return 201, answer, [("release", f"{name} {text}", {"day": day})]
+
+
+def yank(state, body, _target):
+    name, version = _named(body)
+    released = state.releases.get((name, version))
+    if released is None:
+        raise conflict("unknown_release")
+    if version in state.packages[name].yanked:
+        raise conflict("already_yanked")
+    day = body["day"]
+    answer = {"yank": {**packages.fields(name), "version": released, "day": day}}
+    return 200, answer, [("yank", f"{name} {released}", {"day": day})]
+
+
+def freeze(state, body, caller):
+    deployment_id = body["deployment_id"]
+    found = state.deployments.get(deployment_id)
+    if found is None or (caller["role"] == "team" and found.team_id != caller["team_id"]):
+        raise not_found("unknown deployment")
+    answer = {"freeze": {name: body[name] for name in ("deployment_id", "from", "until", "day")}}
+    return 201, answer, [("freeze", f"{deployment_id}/{body['from']}/{body['until']}", {})]
 
 
 def advisory(state, body, _target):
     advisory_id, day = body["advisory_id"], body["day"]
     if advisory_id in state.advisories:
         raise conflict("already_exists")
+    ecosystem = body.get("ecosystem", "plain")
     record = {
-        "package": body["package"],
+        "package": identity(ecosystem, body["package"]),
         "ranges": body["ranges"],
         "severity": body["severity"],
         "likelihood": body["likelihood"],
@@ -38,7 +68,7 @@ def advisory(state, body, _target):
     opened = {"opened_day": day, "fix_by": fix_by(published.severity, day)}
     for deployment in state.deployments.values():
         running = deployment.packages.get(published.package)
-        if running is not None and published.contains(parse(running)):
+        if running is not None and published.contains(parse(ecosystem, running)):
             records.append(("exposure", f"{deployment.id}/{advisory_id}", opened))
     return 201, {"advisory": views.advisory(published)}, records
 
@@ -48,21 +78,21 @@ def exploited(state, body, advisory_id):
     if current.exploited_day is not None:
         raise conflict("already_exploited")
     record = {**current.record(), "exploited_day": body["day"]}
-    answer = {"advisory": {"advisory_id": advisory_id, **record}}
+    answer = {"advisory": views.advisory_record(advisory_id, record)}
     return 200, answer, [("advisory", advisory_id, record)]
 
 
 def scan(state, body, deployment_id):
     day = body["day"]
-    running = {}
+    running, keys = {}, {}
     for entry in body["packages"]:
-        if (entry["package"], entry["version"]) not in state.releases:
+        name, version = _named(entry)
+        if (name, version) not in state.releases:
             raise conflict("unknown_release")
-        running[entry["package"]] = entry["version"]
+        running[name], keys[name] = entry["version"], version
 
     holding = {}
-    for name, text in running.items():
-        version = parse(text)
+    for name, version in keys.items():
         for advisory_id, found in state.packages[name].advisories.items():
             if found.contains(version):
                 holding[advisory_id] = found
@@ -78,7 +108,7 @@ def scan(state, body, deployment_id):
             records.append(("exposure", f"{deployment_id}/{advisory_id}", opened))
 
     answer = views.deployment(deployment)
-    answer["packages"] = [{"package": name, "version": running[name]} for name in sorted(running)]
+    answer["packages"] = views.running(running)
     answer["last_scan_day"] = day
     return 200, {"deployment": answer}, records
 
@@ -118,5 +148,4 @@ def plan(state, body, _target):
     if day in state.planned_days:
         raise conflict("already_planned")
     made = {"day": day, "slots": slots, "upgrades": planner.plan(state, day, slots)}
-    record = {"slots": slots, "upgrades": made["upgrades"]}
-    return 201, {"plan": made}, [("plan", str(day), record)]
+    return 201, {"plan": made}, [("plan", str(day), {"slots": slots})]

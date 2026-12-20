@@ -2,7 +2,7 @@
 
 import bisect
 
-from . import views
+from . import packages, views
 from .risk import weight
 
 
@@ -14,7 +14,7 @@ def advisory(state, advisory_id):
     return {"advisory": views.advisory(state.advisories[advisory_id])}
 
 
-def exposures(state, team_id, deployment_id, limit, after):
+def exposures(state, team_id, deployment_id, ecosystem, limit, after):
     """Open exposures in deployment then advisory order; team_id None means all."""
     if deployment_id is not None:
         ids = [deployment_id]
@@ -26,17 +26,30 @@ def exposures(state, team_id, deployment_id, limit, after):
         found = state.deployments[ids[index]]
         if team_id is not None and found.team_id != team_id:
             continue
-        advisory_ids = sorted(found.exposures)
+        advisory_ids = _ordered(state, found, ecosystem)
+        start = 0
         if found.id == after_deployment:
-            advisory_ids = advisory_ids[bisect.bisect_right(advisory_ids, after_advisory):]
-        for advisory_id in advisory_ids:
+            start = bisect.bisect_right(advisory_ids, after_advisory)
+        for position in range(start, len(advisory_ids)):
             if len(listed) == limit:
                 has_more = True
                 break
-            listed.append(_exposure(state, found, advisory_id))
+            listed.append(_exposure(state, found, advisory_ids[position]))
         if has_more:
             break
     return {"exposures": listed, "has_more": has_more}
+
+
+def _ordered(state, found, ecosystem):
+    """A deployment's exposed advisory ids in order, of one ecosystem or of all (None)."""
+    ordered = found.listing.get(ecosystem)
+    if ordered is None:
+        if ecosystem is None:
+            ordered = sorted(found.exposures)
+        else:
+            ordered = [a for a in _ordered(state, found, None) if state.advisories[a].ecosystem == ecosystem]
+        found.listing[ecosystem] = ordered
+    return ordered
 
 
 def _exposure(state, found, advisory_id):
@@ -45,7 +58,7 @@ def _exposure(state, found, advisory_id):
     return {
         "deployment_id": found.id,
         "advisory_id": advisory_id,
-        "package": advisory.package,
+        **packages.fields(advisory.package),
         "version": found.packages[advisory.package],
         "opened_day": opened_day,
         "fix_by": fix_by,

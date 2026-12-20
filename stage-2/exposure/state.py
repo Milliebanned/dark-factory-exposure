@@ -7,10 +7,10 @@ removes the record (only exposures are ever removed).
 
 import bisect
 
-from . import versions
+from . import packages, versions
 
 # Load order: a record may refer to records of an earlier kind.
-KINDS = ("meta", "team", "token", "deployment", "release", "advisory", "exposure", "plan")
+KINDS = ("meta", "team", "token", "deployment", "freeze", "release", "yank", "advisory", "exposure", "plan")
 
 
 class Deployment:
@@ -22,15 +22,21 @@ class Deployment:
         self.packages = {}  # package -> version text
         self.last_scan_day = None
         self.exposures = {}  # advisory_id -> (opened_day, fix_by)
+        self.freezes = set()  # (first day, last day)
         self.summary = None  # cached totals, see queries.summary
+        self.listing = {}  # cached sorted advisory ids by ecosystem, see queries.exposures
+
+    def frozen(self, day):
+        return any(first <= day <= last for first, last in self.freezes)
 
 
 class Advisory:
     def __init__(self, advisory_id, value):
         self.id = advisory_id
         self.package = value["package"]
+        self.ecosystem = packages.split(self.package)[0]
         self.ranges = value["ranges"]
-        self.bounds = versions.intervals(value["ranges"])
+        self.bounds = versions.intervals(self.ecosystem, value["ranges"])
         self.severity = value["severity"]
         self.likelihood = value["likelihood"]
         self.published_day = value["published_day"]
@@ -52,14 +58,16 @@ class Advisory:
 
 class Package:
     def __init__(self):
-        self.releases = []  # sorted (version tuple, version text)
+        self.releases = []  # sorted (version key, text as released)
+        self.yanked = set()  # version keys
         self.advisories = {}  # advisory_id -> Advisory
-        self.targets = {}  # planner cache, cleared when releases or advisories change
-        self.ranking = None
+        self.changed()
 
     def changed(self):
-        self.targets.clear()
+        """Drop what the planner derived from the releases and advisories."""
+        self.targets = {}
         self.ranking = None
+        self.hits = {}  # version key -> advisories containing it
 
 
 class State:
@@ -69,7 +77,7 @@ class State:
         self.tokens = {}  # token digest -> {"role", "team_id", "active"}
         self.deployments = {}
         self.deployment_ids = []  # sorted
-        self.releases = set()  # (package, version text)
+        self.releases = {}  # (package, version key) -> version text as released
         self.packages = {}
         self.advisories = {}
         self.planned_days = set()
@@ -107,10 +115,21 @@ class State:
 
     def _apply_release(self, key, value):
         name, text = key.split(" ")
-        self.releases.add((name, text))
+        version = versions.parse(packages.split(name)[0], text)
+        self.releases[name, version] = text
         package = self.package(name)
-        bisect.insort(package.releases, (versions.parse(text), text))
+        bisect.insort(package.releases, (version, text))
         package.changed()
+
+    def _apply_yank(self, key, value):
+        name, text = key.split(" ")
+        package = self.package(name)
+        package.yanked.add(versions.parse(packages.split(name)[0], text))
+        package.changed()
+
+    def _apply_freeze(self, key, value):
+        deployment_id, first, last = key.split("/")
+        self.deployments[deployment_id].freezes.add((int(first), int(last)))
 
     def _apply_advisory(self, key, value):
         advisory = Advisory(key, value)
@@ -131,6 +150,7 @@ class State:
         else:
             deployment.exposures[advisory_id] = (value["opened_day"], value["fix_by"])
         deployment.summary = None
+        deployment.listing = {}
 
     def _apply_plan(self, key, value):
         self.planned_days.add(int(key))

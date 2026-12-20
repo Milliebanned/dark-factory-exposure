@@ -1,29 +1,27 @@
 """The body shape of each POST operation."""
 
 from . import validation as v
-from . import versions
 from .errors import invalid
 
 
 def release(body):
-    v.fields(body, ("package", "version", "day"))
-    v.package_name(body["package"])
-    v.version(body["version"])
+    v.fields(body, ("package", "version", "day"), ("ecosystem",))
+    v.package(body)
+    v.version(v.ecosystem(body), body["version"])
     v.integer(body["day"])
 
 
 def advisory(body):
-    v.fields(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"))
+    v.fields(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"), ("ecosystem",))
     v.identifier(body["advisory_id"])
-    v.package_name(body["package"])
+    v.package(body)
+    ecosystem = v.ecosystem(body)
     for entry in v.items(body["ranges"], 1, 10):
         v.fields(entry, ("introduced", "fixed"))
         low, high = entry["introduced"], entry["fixed"]
-        if low is not None:
-            v.version(low)
-        if high is not None:
-            v.version(high)
-        if low is not None and high is not None and versions.parse(low) >= versions.parse(high):
+        low = None if low is None else v.version(ecosystem, low)
+        high = None if high is None else v.version(ecosystem, high)
+        if low is not None and high is not None and low >= high:
             raise invalid("introduced must be older than fixed")
     v.integer(body["severity"], 0, 100)
     v.integer(body["likelihood"], 0, 1000)
@@ -40,12 +38,27 @@ def scan(body):
     v.integer(body["day"])
     seen = set()
     for entry in v.items(body["packages"]):
-        v.fields(entry, ("package", "version"))
-        v.package_name(entry["package"])
-        v.version(entry["version"])
-        if entry["package"] in seen:
+        v.fields(entry, ("package", "version"), ("ecosystem",))
+        package = v.package(entry)
+        v.version(v.ecosystem(entry), entry["version"])
+        if package in seen:
             raise invalid("package listed twice")
-        seen.add(entry["package"])
+        seen.add(package)
+
+
+def yank(body):
+    v.fields(body, ("package", "version", "day"), ("ecosystem",))
+    v.package(body)
+    v.version(v.ecosystem(body), body["version"])
+    v.integer(body["day"])
+
+
+def freeze(body):
+    v.fields(body, ("deployment_id", "from", "until", "day"))
+    v.identifier(body["deployment_id"])
+    day = v.integer(body["day"])
+    start = v.integer(body["from"], day)
+    v.integer(body["until"], start)
 
 
 def change(body):

@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import versions
+from . import packages, versions
 from .errors import invalid
 
 _PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -97,10 +97,25 @@ def package_name(value):
     return value
 
 
-def version(value):
-    if versions.parse(value) is None:
-        raise invalid("expected MAJOR.MINOR.PATCH")
+def ecosystem(entry):
+    """The ecosystem an object names; `plain` when it names none."""
+    value = entry.get("ecosystem", "plain")
+    if not isinstance(value, str) or value not in versions.ECOSYSTEMS:
+        raise invalid("unknown ecosystem")
     return value
+
+
+def package(entry):
+    """The identity of the package named by an object's `ecosystem` and `package`."""
+    return packages.identity(ecosystem(entry), package_name(entry["package"]))
+
+
+def version(ecosystem_name, value):
+    """The key of a version written the way its ecosystem writes it."""
+    key = versions.parse(ecosystem_name, value)
+    if key is None:
+        raise invalid("not a version of this ecosystem")
+    return key
 
 
 def items(value, low=0, high=None):
