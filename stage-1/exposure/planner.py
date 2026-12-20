@@ -9,7 +9,9 @@ by the risk its best upgrade removes:
 * an advisory that may still be flagged exploited counts for more than its severity;
 * an exposure that is overdue, or will be before the deployment's next window, counts
   for more;
-* a deployment that waits longer for its next window goes a little earlier.
+* a deployment that waits longer for its next window goes a little earlier;
+* a fix in a package that collects many advisories tends not to last, so it counts
+  for a little less.
 
 Slots left over once nothing more can be closed move unexposed packages to their newest
 release, ahead of advisories yet to come.
@@ -22,6 +24,7 @@ from .versions import parse
 LIKELIHOOD_BOOST = 1.0  # how much a likelihood of 1000 adds to a not yet exploited advisory
 OVERDUE_SOON = 2.0
 WAIT_OFFSET = 30
+HISTORY_DISCOUNT = 0.3
 
 
 def plan(state, day, slots):
@@ -51,6 +54,8 @@ def _closing(state, due, day):
                 gain += _value(advisory) * _urgency(deployment.exposures[advisory.id][1], day, wait)
             for advisory in opened:
                 gain -= _value(advisory)
+            if gain > 0:
+                gain /= len(state.packages[name].advisories) ** HISTORY_DISCOUNT
             yield -deployment.criticality * gain * (WAIT_OFFSET + wait), deployment.id, name, text
 
 
