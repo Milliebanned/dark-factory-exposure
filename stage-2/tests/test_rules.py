@@ -154,6 +154,15 @@ class Transfer(Base):
         self.assertEqual(other.call("POST", "/_test/import", body=document)[0], 204)
         self.assertEqual(other.post("/releases", "feed", body, key=key), first)
 
+    def test_an_export_is_reused_only_while_nothing_has_changed(self):
+        first = self.c.get("/_test/export", None)[1]
+        self.assertEqual(self.c.get("/_test/export", None)[1], first)
+        self.c.release("libz", "1.0.0")
+        second = self.c.get("/_test/export", None)[1]
+        self.assertNotEqual(second, first)
+        self.c.reset()
+        self.assertEqual(self.c.get("/_test/export", None)[1], first)
+
     def test_foreign_or_edited_documents_change_nothing(self):
         document = self.c.get("/_test/export", None)[1]
         edited = {**document, "data": {**document["data"], "records": document["data"]["records"][1:]}}

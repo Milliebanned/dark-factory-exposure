@@ -14,6 +14,11 @@ class Service:
     def __init__(self, database):
         self.store = Store(database)
         self.lock = threading.Lock()
+        # An export can be hundreds of megabytes, so one is built at a time and shared by
+        # every request that finds the content unchanged.
+        self.exporting = threading.Lock()
+        self.version = 0  # counts committed changes
+        self.exported = None  # (version, document)
         self._reload()
 
     def _reload(self):
@@ -133,6 +138,7 @@ class Service:
                 status, answer, records = refusal.status, refusal.body(), []
             text = canonical(answer)
             self.store.commit(records, (caller, key, path, fingerprint, status, text))
+            self._changed()
             try:
                 self.state.apply(records)
             except Exception:
@@ -171,10 +177,19 @@ class Service:
         state.apply(records)
         with self.lock:
             self.store.replace(records, [])
+            self._changed()
             self.state = state
 
+    def _changed(self):
+        self.version += 1
+        self.exported = None
+
     def export(self):
-        return transfer.export(*self.store.snapshot())
+        with self.exporting:
+            version, ready = self.version, self.exported
+            if ready is None or ready[0] != version:
+                ready = self.exported = version, transfer.export(*self.store.snapshot())
+            return ready[1]
 
     def load_export(self, raw):
         state, records, replies = transfer.restore(raw)
@@ -183,6 +198,7 @@ class Service:
                 self.store.replace(records, replies)
             except (ValueError, TypeError, OverflowError):
                 raise invalid("not an export of this service") from None
+            self._changed()
             self.state = state
 
 
