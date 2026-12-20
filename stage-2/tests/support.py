@@ -78,5 +78,8 @@ class Client:
         body = {"day": day, "packages": [{"package": p, "version": v} for p, v in packages.items()]}
         return self.post(f"/deployments/{deployment_id}/scans", "scanner", body)
 
+    def scan_entries(self, deployment_id, entries, day=0):
+        return self.post(f"/deployments/{deployment_id}/scans", "scanner", {"day": day, "packages": entries})
+
     def plan(self, day, slots):
         return self.post("/plans", "ops", {"day": day, "slots": slots})
