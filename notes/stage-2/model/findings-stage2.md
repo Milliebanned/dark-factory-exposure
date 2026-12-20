@@ -37,3 +37,20 @@ Result:
   every field.
 
 No divergence on this revision.
+
+## Fix candidate 8331c90 (after BLOCK on 264a5d4)
+
+Candidate: `8331c90a49c59ee8e9b3e8c8d109ad6b80ff0bea` ("bound the memory any request
+body can take"; stage-1/ unchanged), built from its `RUN.md` only (archive in
+`checks/modeler-s2-8331c90/`, image `mdl-s2-8331c90`, container on 8295; model stage 2 on
+8296). Tested 2026-12-20 16:36 UTC from outside only, product source not read.
+
+Result:
+- candidate `python3 -m unittest discover -s tests`: 38 tests OK (1 skipped).
+- driver `--stage 2`, seeds 1-20: each `{"status": "match", "steps": 139}` (same scope;
+  `/dashboard` 200).
+- targeted 8-way concurrent-export / mutation-freshness / import / summary check: product
+  and model agree on every field.
+
+No divergence on this revision. (The reviewer's three body-memory findings are outside
+this differential comparison; they are retested by the reviewer.)
