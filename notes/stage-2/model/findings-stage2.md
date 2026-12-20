@@ -18,3 +18,22 @@ to that step; superseded by `41a63e0`.
 
 Model evidence: model-vs-model stage 2 `{"status": "match", "steps": 139}`, stage 1 120 steps,
 world_2 and world_1 audit passes; see `README.md` and `findings-stage1.md`.
+
+## Handoff commit 264a5d4 (stage-2 final handoff)
+
+Candidate: builder handoff `264a5d4ccff26fceba50ced533e05c67c36a0aba` (stage-2/), built
+from its `RUN.md` only (archive in `checks/modeler-s2-264a5d4/`, image `mdl-s2-264a5d4`,
+container on 8293; model `MODEL_STAGE=2` on 8294). Tested 2026-12-20 15:20 UTC from outside
+only, product source not read.
+
+Result:
+- candidate `python3 -m unittest discover -s tests`: 32 tests OK.
+- driver `--stage 2`, seeds 1-20: each `{"status": "match", "steps": 139}`. Same scope as
+  above (status, success bodies, error codes, plan rules 3, 4, 59 and plan shape,
+  export/import round-trip; `/dashboard` 200).
+- targeted check of the 264a5d4 export-sharing change (reset small state; 8 concurrent
+  `GET /_test/export` all 200 and identical; release `1.0.0` then export differs; import
+  the first export then export matches it; `/summary` equal): product and model agree on
+  every field.
+
+No divergence on this revision.
