@@ -6,6 +6,7 @@ reply is sent, so a hard kill can never separate them.
 
 import json
 import sqlite3
+import zlib
 from contextlib import closing
 
 from .state import KINDS
@@ -16,7 +17,7 @@ CREATE TABLE IF NOT EXISTS records (
     PRIMARY KEY (kind, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replies (
     caller TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL,
-    body TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
+    body TEXT NOT NULL, status INTEGER NOT NULL, response BLOB NOT NULL,
     PRIMARY KEY (caller, key));
 """
 
@@ -45,9 +46,10 @@ class Store:
         return rows
 
     def reply(self, caller, key):
-        return self.db.execute(
+        found = self.db.execute(
             "SELECT path, body, status, response FROM replies WHERE caller = ? AND key = ?", (caller, key)
         ).fetchone()
+        return found and (*found[:3], zlib.decompress(found[3]).decode("ascii"))
 
     def commit(self, records, reply=None):
         with self._transaction():
@@ -57,7 +59,9 @@ class Store:
                 else:
                     self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?)", (kind, key, canonical(value)))
             if reply is not None:
-                self.db.execute("INSERT INTO replies VALUES (?, ?, ?, ?, ?, ?)", reply)
+                *head, response = reply
+                packed = zlib.compress(response.encode("ascii"), 1)
+                self.db.execute("INSERT INTO replies VALUES (?, ?, ?, ?, ?, ?)", (*head, packed))
 
     def replace(self, records, replies):
         """Swap the whole content; `records` holds (kind, key, value) triples."""

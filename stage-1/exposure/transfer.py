@@ -4,6 +4,7 @@ The digest covers the canonical text of the rows, so an edited, truncated or for
 document is refused and a reformatted copy of a genuine one is still accepted.
 """
 
+import base64
 import hashlib
 import json
 
@@ -17,7 +18,8 @@ FORMAT = "exposure-export-1"
 def export(records, replies):
     quoted = json.dumps
     rows = ",".join(f"[{quoted(kind)},{quoted(key)},{value}]" for kind, key, value in records)
-    data = f'{{"records":[{rows}],"replies":{canonical(replies)}}}'
+    remembered = [(*row[:5], base64.b64encode(row[5]).decode("ascii")) for row in replies]
+    data = f'{{"records":[{rows}],"replies":{canonical(remembered)}}}'
     digest = hashlib.sha256(data.encode("ascii")).hexdigest()
     return f'{{"data":{data},"digest":"{digest}","format":"{FORMAT}"}}'.encode("ascii")
 
@@ -35,7 +37,7 @@ def restore(document):
             raise refusal
         data = document["data"]
         records = sorted((tuple(row) for row in data["records"]), key=lambda row: KINDS.index(row[0]))
-        replies = [tuple(row) for row in data["replies"]]
+        replies = [(*row[:5], base64.b64decode(row[5], validate=True)) for row in data["replies"]]
         state = State()
         state.apply(records)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
