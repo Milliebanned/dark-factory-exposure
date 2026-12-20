@@ -17,3 +17,4 @@ R14. /tokens with a `team_id` that breaks the §3 id pattern is 422 (a value out
 R15. A range object carries both `introduced` and `fixed` (null allowed); leaving one out is 422 ("a missing field", §4).
 R16. GET /_test/export is held to 1 s: §2 gives 10 s only to reset and import.
 R17. A plan may spend spare slots on packages with no open exposure, if each upgrade obeys rule 3. Rule 4 sets only a minimum. A model must not report such an upgrade as a divergence.
+R18. Request body size (reviewer's note on b488c89: ~200 MB to /_test/reset gets the container killed for memory). No sentence sets a size and the §2 volumes stay far below it, so it does not block Stage 1. Hardening item for Stage 2: refuse (422) bodies above a cap that stays well above the largest genuine export (157.5 MB at stage-1 maxima).
