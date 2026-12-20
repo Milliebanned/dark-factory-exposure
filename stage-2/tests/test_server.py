@@ -111,6 +111,14 @@ class Server(unittest.TestCase):
         self.assertEqual(self.send("POST", "/_test/import", json.dumps(json.loads(document), indent=2))[0], 204)
         self.assertEqual(self.send("POST", "/_test/import", document.replace(b"t1", b"t9"))[0], 422)
 
+    def test_dashboard_is_served_whole_without_a_token(self):
+        status, page = self.send("GET", "/dashboard")
+        self.assertEqual(status, 200)
+        for name in ("dashboard-token", "dashboard-open", "dashboard-refresh", "dashboard-error", "exposures-ecosystem"):
+            self.assertIn(f'data-testid="{name}"'.encode(), page)
+        for marker in (b"http://", b"https://", b"src=", b"@import"):
+            self.assertNotIn(marker, page)
+
     def test_brackets_inside_text_do_not_count_as_nesting(self):
         world = fleet()
         world["ops_token"] = 'quote " then ' + "[{" * 100 + " back\\slash"

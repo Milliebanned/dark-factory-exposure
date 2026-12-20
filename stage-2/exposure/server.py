@@ -7,10 +7,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import limits
 from .errors import ApiError, invalid, not_found
-from .routes import dispatch
+from .routes import Page, dispatch
 from .storage import canonical
 
 DRAIN_LIMIT = 2048 * limits.MEGABYTE
+# The dashboard loads nothing from anywhere but this service.
+POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:"
 
 
 class Server(ThreadingHTTPServer):
@@ -117,7 +119,11 @@ class Handler(BaseHTTPRequestHandler):
     def _answer(self, status, body):
         self.send_response(status)
         if status != 204:
-            self.send_header("Content-Type", "application/json")
+            if isinstance(body, Page):
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", POLICY)
+            else:
+                self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
         if self.close_connection:
             self.send_header("Connection", "close")

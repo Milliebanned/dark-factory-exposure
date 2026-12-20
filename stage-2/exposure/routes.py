@@ -1,13 +1,19 @@
 """Which request goes to which operation."""
 
+import os
 from urllib.parse import parse_qsl, unquote
 
 from .errors import not_found
 from .storage import canonical
 
+class Page(bytes):
+    """An HTML answer; every other body is JSON."""
+
+
 # (method, path pattern, handler name); "*" stands for an id in the path
 ROUTES = [
     ("GET", ("health",), "health"),
+    ("GET", ("dashboard",), "dashboard"),
     ("POST", ("_test", "reset"), "reset"),
     ("GET", ("_test", "export"), "export"),
     ("POST", ("_test", "import"), "load"),
@@ -27,6 +33,10 @@ ROUTES = [
 ]
 
 
+with open(os.path.join(os.path.dirname(__file__), "dashboard.html"), "rb") as page:
+    DASHBOARD = page.read()
+
+
 def match(method, path):
     if path.startswith("/"):
         segments = path[1:].split("/")
@@ -40,13 +50,15 @@ def match(method, path):
 
 
 def dispatch(service, method, url, headers, raw):
-    """Answer one request as (status, body bytes); 204 has no body."""
+    """Answer one request as (status, body bytes); 204 has no body, the dashboard is Page."""
     path, _, query_text = url.partition("?")
     name, target = match(method, path)
     authorization = headers.get("Authorization")
 
     if name == "health":
         return 200, b'{"status":"ok"}'
+    if name == "dashboard":
+        return 200, Page(DASHBOARD)
     if name == "reset":
         service.reset(raw)
         return 204, b""

@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exposure dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink: #16202b; --muted: #5b6776; --line: #d8dee6; --page: #f5f7fa; --card: #fff; --accent: #1f5fbf; --bad: #a3231c; --warn: #8a5300; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--page); }
+  main { max-width: 1120px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.4rem; margin: 4px 0 12px; }
+  h2 { font-size: 1.1rem; margin: 0; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+  #token-label { flex: 1 1 220px; }
+  input, select, button { font: inherit; min-height: 42px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+  button { cursor: pointer; }
+  button[type=submit] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid #7aa7ee; outline-offset: 1px; }
+  .message { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; border: 1px solid; }
+  .error { color: var(--bad); background: #fdeceb; border-color: #f1b8b4; }
+  #status { min-height: 1.4em; margin: 8px 0; color: var(--muted); font-size: .9rem; }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0 0 16px; }
+  dl div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+  dt { font-size: .8rem; color: var(--muted); }
+  dd { margin: 0; font-size: 1.6rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 8px; margin-bottom: 8px; }
+  .row, .head { display: grid; grid-template-columns: 1.3fr 1.2fr 1.4fr 1fr .8fr .8fr; gap: 10px; padding: 10px 12px; }
+  .head { font-size: .8rem; color: var(--muted); }
+  .row { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
+  .row span { min-width: 0; overflow-wrap: anywhere; }
+  .state { font-weight: 600; }
+  .state.exploited { color: var(--bad); }
+  .state.overdue { color: var(--warn); }
+  @media (max-width: 900px) {
+    .head { display: none; }
+    .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row span::before { content: attr(data-label); display: block; font-size: .75rem; font-weight: 400; color: var(--muted); }
+  }
+  @media (max-width: 500px) {
+    form button { flex: 1 1 40%; }
+    dd { font-size: 1.3rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Exposure dashboard</h1>
+  <form id="access">
+    <label id="token-label">Operations token
+      <input data-testid="dashboard-token" id="token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <button data-testid="dashboard-open" type="submit">Open</button>
+    <button data-testid="dashboard-refresh" id="refresh" type="button">Refresh</button>
+  </form>
+  <p data-testid="dashboard-error" id="error" class="message error" role="alert" hidden></p>
+  <p id="problem" class="message error" role="alert" hidden></p>
+  <div id="status" role="status"></div>
+  <section id="fleet" hidden aria-label="Fleet">
+    <dl>
+      <div><dt>Day</dt><dd data-testid="summary-day"></dd></div>
+      <div><dt>Open exposures</dt><dd data-testid="summary-open-exposures"></dd></div>
+      <div><dt>Overdue</dt><dd data-testid="summary-overdue"></dd></div>
+      <div><dt>Exploited, open</dt><dd data-testid="summary-exploited-open"></dd></div>
+      <div><dt>Risk</dt><dd data-testid="summary-risk"></dd></div>
+    </dl>
+    <div class="bar">
+      <h2>Exposures</h2>
+      <label>Ecosystem
+        <select data-testid="exposures-ecosystem" id="ecosystem">
+          <option value="">Every ecosystem</option>
+          <option value="plain">plain</option>
+          <option value="wren">wren</option>
+          <option value="heron">heron</option>
+          <option value="crane">crane</option>
+        </select>
+      </label>
+    </div>
+    <div class="head" aria-hidden="true"><span>Deployment</span><span>Advisory</span><span>Package</span><span>Version</span><span>Fix by day</span><span>State</span></div>
+    <div data-testid="exposures" id="rows"></div>
+    <p id="more"></p>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const field = (name) => document.querySelector(`[data-testid="${name}"]`);
+let opened = null;     // token of the last successful open
+let opening = null;    // token of an open still being read
+let latest = 0;        // only the newest read may change the page
+
+class Refused extends Error {}
+
+async function get(path, token) {
+  const header = "Bearer " + Array.from(new TextEncoder().encode(token), (b) => String.fromCharCode(b)).join("");
+  let response;
+  try {
+    response = await fetch(path, { headers: { Authorization: header }, cache: "no-store" });
+  } catch (error) {
+    if (/[\x00\r\n]/.test(token)) throw new Refused();
+    throw error;
+  }
+  if (response.status === 401 || response.status === 403) throw new Refused();
+  if (!response.ok) throw new Error("The service answered " + response.status + ".");
+  // Keep integers too large for a JavaScript number as their exact digits.
+  const text = (await response.text()).replace(/([:\[,])(\d{16,})(?=[,}\]])/g, '$1"$2"');
+  return JSON.parse(text);
+}
+
+function cell(tag, testid, label, text) {
+  const element = document.createElement(tag);
+  if (testid) element.setAttribute("data-testid", testid);
+  element.dataset.label = label;
+  element.textContent = text;
+  return element;
+}
+
+function row(exposure) {
+  const id = `exposure-${exposure.deployment_id}/${exposure.advisory_id}`;
+  const state = exposure.exploited ? "exploited" : exposure.overdue ? "overdue" : "open";
+  const element = document.createElement("div");
+  element.className = "row";
+  element.setAttribute("data-testid", id);
+  const last = cell("span", `${id}-state`, "State", state);
+  last.className = "state " + state;
+  element.append(
+    cell("span", null, "Deployment", exposure.deployment_id),
+    cell("span", null, "Advisory", exposure.advisory_id),
+    cell("span", `${id}-package`, "Package", `${exposure.ecosystem} ${exposure.package}`),
+    cell("span", `${id}-version`, "Version", exposure.version),
+    cell("span", `${id}-due`, "Fix by day", String(exposure.fix_by)),
+    last
+  );
+  return element;
+}
+
+function clearFleet() {
+  $("fleet").hidden = true;
+  $("rows").replaceChildren();
+  $("more").textContent = "";
+  for (const name of ["day", "open-exposures", "overdue", "exploited-open", "risk"]) {
+    field("summary-" + name).textContent = "";
+  }
+}
+
+function show(summary, list) {
+  field("summary-day").textContent = summary.day;
+  field("summary-open-exposures").textContent = summary.open_exposures;
+  field("summary-overdue").textContent = summary.overdue;
+  field("summary-exploited-open").textContent = summary.exploited_open;
+  field("summary-risk").textContent = summary.risk;
+  $("rows").replaceChildren(...list.exposures.map(row));
+  $("more").textContent = list.exposures.length === 0 ? "No open exposures here."
+    : list.has_more ? "Showing the first 50 exposures." : "";
+  $("fleet").hidden = false;
+}
+
+async function read(token) {
+  const mine = ++latest;
+  const ecosystem = $("ecosystem").value;
+  $("status").textContent = "Loading…";
+  $("problem").hidden = true;
+  try {
+    const query = "/exposures?limit=50" + (ecosystem ? "&ecosystem=" + ecosystem : "");
+    const [summary, list] = await Promise.all([get("/summary", token), get(query, token)]);
+    if (mine !== latest) return;
+    opened = token;
+    $("error").hidden = true;
+    $("error").textContent = "";
+    show(summary, list);
+  } catch (error) {
+    if (mine !== latest) return;
+    if (error instanceof Refused) {
+      clearFleet();
+      $("error").textContent = "That is not the operations token.";
+      $("error").hidden = false;
+    } else {
+      $("problem").textContent = "Could not read the fleet. Try again.";
+      $("problem").hidden = false;
+    }
+  }
+  opening = null;
+  $("status").textContent = "";
+}
+
+$("access").addEventListener("submit", (event) => {
+  event.preventDefault();
+  opening = $("token").value;
+  read(opening);
+});
+$("refresh").addEventListener("click", () => { if (opened !== null) read(opened); });
+$("ecosystem").addEventListener("change", () => {
+  $("rows").replaceChildren();
+  $("more").textContent = "";
+  read(opening ?? opened);
+});
+</script>
+</body>
+</html>
