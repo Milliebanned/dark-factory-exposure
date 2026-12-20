@@ -5,12 +5,11 @@ import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import limits
+from . import incoming, limits
 from .errors import ApiError, invalid, not_found
 from .routes import Page, dispatch
 from .storage import canonical
 
-DRAIN_LIMIT = 2048 * limits.MEGABYTE
 # The dashboard loads nothing from anywhere but this service.
 POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:"
 
@@ -41,80 +40,83 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 75
 
     def _serve(self):
-        held = 0
+        share, raw, unread = limits.Share(), None, False
         try:
             chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
             limit = limits.MAX_EXPORT if self.path.startswith("/_test/import") else limits.MAX_BODY
             length = None if chunked else self._content_length()
             expected = limit if chunked else (length if length <= limit else 0)
-            if expected > limits.LARGE:
-                held = self.server.budget.take(expected)
-            raw = self._read_chunks(limit) if chunked else self._read_body(length, limit)
-            if held:
+            large = expected > limits.LARGE
+            if large:
+                share = self.server.budget.take(expected)
+            raw = self._body(length, limit, share)
+            if large:
                 with self.server.budget.working:
-                    status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
-                    del raw
+                    try:
+                        status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
+                    finally:
+                        raw = None
             else:
                 status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
         except ApiError as error:
             status, body = error.status, canonical(error.body()).encode("ascii")
         except (ConnectionError, TimeoutError):
             raise
+        except incoming.TooSlow:
+            self.close_connection = unread = True
+            error = invalid("body took too long to arrive")
+            status, body = error.status, canonical(error.body()).encode("ascii")
+        except MemoryError:
+            # The one request that asked for more than the process may use; nothing changed.
+            self.close_connection = True
+            error = invalid("body needs more memory than the service has")
+            status, body = error.status, canonical(error.body()).encode("ascii")
         except Exception:
             traceback.print_exc()
             status = 500
             body = canonical(ApiError(500, "internal_error", "unexpected failure").body()).encode("ascii")
         finally:
-            if held:
-                self.server.budget.give_back(held)
+            raw = None  # before the next large body is let in
+            share.release()
         self._answer(status, body)
+        if unread:
+            self._discard()
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _serve
 
+    def _discard(self):
+        """Take in what is still being sent, unparsed, so that the sender reaches the answer."""
+        self.wfile.flush()
+        self.connection.settimeout(limits.IDLE_SECONDS)
+        taken = 0
+        try:
+            while taken < limits.DRAIN_LIMIT:
+                piece = self.connection.recv(limits.MEGABYTE)
+                if not piece:
+                    break
+                taken += len(piece)
+        except OSError:
+            pass
+
     def _content_length(self):
         length = self.headers.get("Content-Length", "0").strip()
-        if not (length.isascii() and length.isdigit()) or int(length) > DRAIN_LIMIT:
+        if not (length.isascii() and length.isdigit()) or int(length) > limits.DRAIN_LIMIT:
             self.close_connection = True
             raise invalid("bad Content-Length")
         return int(length)
 
-    def _read_body(self, length, limit):
-        """The body, or None after discarding one that is over the limit."""
-        if length <= limit:
-            return self.rfile.read(length)
-        while length:
-            piece = self.rfile.read(min(length, limits.MEGABYTE))
-            if not piece:
-                break
-            length -= len(piece)
-        return None
-
-    def _read_chunks(self, limit):
-        chunks, total = [], 0
+    def _body(self, length, limit, share):
+        if length == 0:
+            return b""
+        # A sender that goes quiet must not keep others from the budget.
+        self.connection.settimeout(limits.IDLE_SECONDS if share.size else self.timeout)
         try:
-            while True:
-                size = int(self.rfile.readline(1024).split(b";")[0], 16)
-                total += size
-                if size < 0 or total > DRAIN_LIMIT:
-                    raise ValueError
-                if size == 0:
-                    break
-                while size:
-                    piece = self.rfile.read(min(size, limits.MEGABYTE))
-                    if not piece:
-                        raise ValueError
-                    size -= len(piece)
-                    if total <= limit:
-                        chunks.append(piece)
-                    else:
-                        chunks.clear()
-                self.rfile.readline(1024)
-            while self.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
-                pass
+            return incoming.read(self.rfile, length, limit, share)
         except ValueError:
             self.close_connection = True
             raise invalid("bad chunked body") from None
-        return b"".join(chunks) if total <= limit else None
+        finally:
+            self.connection.settimeout(self.timeout)
 
     def _answer(self, status, body):
         self.send_response(status)

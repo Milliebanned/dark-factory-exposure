@@ -15,27 +15,35 @@ _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # the process instead of raising.
 MAX_DEPTH = 32
 
-_ESCAPE = re.compile(rb"\\.", re.DOTALL)
-_QUOTED = re.compile(rb'"[^"]*"?')  # closed or not, which keeps the scan linear
 _NOT_STRUCTURE = bytes(sorted(set(range(256)) - set(b'[]{}"')))
+_BLOCK = 64 * 1024  # the scan works on copies of this size, whatever the size of the body
 
 
-def _too_deep(raw):
-    if raw.count(b"[") + raw.count(b"{") <= MAX_DEPTH:
+def _too_deep(raw, start, end):
+    if raw.count(b"[", start, end) + raw.count(b"{", start, end) <= MAX_DEPTH:
         return False
-    if b"\\" in raw:
-        raw = _ESCAPE.sub(b"", raw)
-    # Only brackets and quotes matter. Dropping two adjacent quotes leaves every other
-    # byte on the same side of a string, and leaves few strings for the pattern to remove.
-    brackets = _QUOTED.sub(b"", raw.translate(None, _NOT_STRUCTURE).replace(b'""', b""))
-    depth = 0
-    for byte in brackets:
-        if byte in b"[{":
-            depth += 1
-            if depth > MAX_DEPTH:
-                return True
-        else:
-            depth -= 1
+    depth, in_string, carry = 0, 0, b""
+    for at in range(start, end, _BLOCK):
+        block = carry + raw[at : min(at + _BLOCK, end)]
+        # A backslash left over at the end escapes the first byte of the next block.
+        carry = b"\\" if (len(block) - len(block.rstrip(b"\\"))) % 2 else b""
+        if carry:
+            block = block[:-1]
+        if b"\\" in block:
+            block = block.replace(b"\\\\", b"").replace(b'\\"', b"")
+        # Only brackets and quotes matter. Dropping two adjacent quotes leaves every other
+        # byte on the same side of a string.
+        parts = block.translate(None, _NOT_STRUCTURE).replace(b'""', b"").split(b'"')
+        for byte in b"".join(parts[in_string::2]):
+            if byte in b"[{":
+                depth += 1
+                if depth > MAX_DEPTH:
+                    return True
+            else:
+                depth -= 1
+                if depth < 0:  # not JSON: the parser stops here and goes no deeper
+                    return False
+        in_string ^= (len(parts) - 1) & 1
     return False
 
 
@@ -43,22 +51,25 @@ def _reject_constant(_text):
     raise ValueError("not JSON")
 
 
-def _too_many(raw):
-    if len(raw) <= limits.MAX_CONTAINERS:
+def _too_many(raw, start, end):
+    if end - start <= limits.MAX_CONTAINERS:
         return False
-    return raw.count(b"{") + raw.count(b"[") > limits.MAX_CONTAINERS or raw.count(b",") > limits.MAX_ITEMS
+    containers = raw.count(b"{", start, end) + raw.count(b"[", start, end)
+    return containers > limits.MAX_CONTAINERS or raw.count(b",", start, end) > limits.MAX_ITEMS
 
 
-def parse_json(raw):
-    """The value of a body; None stands for a body that was too large to keep."""
+def parse_json(raw, start=0, end=None):
+    """The value of a body, or of a span of it; None stands for a body that was not kept."""
     if raw is None:
         raise invalid("body is too large")
-    if _too_many(raw):
+    end = len(raw) if end is None else end
+    if _too_many(raw, start, end):
         raise invalid("body holds too many values")
-    if _too_deep(raw):
+    if _too_deep(raw, start, end):
         raise invalid("body is nested too deeply")
     try:
-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        # Decoded straight from the buffer, without first copying the span out of it.
+        return json.loads(str(memoryview(raw)[start:end], "utf-8"), parse_constant=_reject_constant)
     except ValueError:
         raise invalid("body is not valid JSON") from None
 

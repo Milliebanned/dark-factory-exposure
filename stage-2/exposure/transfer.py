@@ -31,9 +31,8 @@ def export(records, replies):
 
 def restore(raw):
     """Return (state, records, replies) from a genuine export, or refuse it."""
-    refusal = invalid("not an export of this service")
     if raw is None:
-        raise refusal
+        raise _refusal()
     try:
         data = _as_written(raw)
         if data is None:
@@ -43,30 +42,37 @@ def restore(raw):
         state = State()
         state.apply(records)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-        raise refusal from None
+        # Made here, not held in a variable: an exception a frame still names keeps that
+        # frame, and the parsed document with it, until the collector finds the cycle.
+        raise _refusal() from None
     return state, records, replies
+
+
+def _refusal():
+    return invalid("not an export of this service")
 
 
 def _as_written(raw):
     """The data of a document that is byte for byte as exported, checked before parsing."""
     tail = _TAIL.search(raw, max(0, len(raw) - 200))
-    if not raw.startswith(_HEAD) or tail is None:
+    # The service writes ASCII only; anything else takes the path for rewritten copies.
+    if not raw.startswith(_HEAD) or tail is None or not raw.isascii():
         return None
-    text = memoryview(raw)[len(_HEAD) : tail.start()]
-    if hashlib.sha256(text).hexdigest().encode("ascii") != tail[1]:
+    start, end = len(_HEAD), tail.start()
+    if hashlib.sha256(memoryview(raw)[start:end]).hexdigest().encode("ascii") != tail[1]:
         return None
-    return parse_json(bytes(text))
+    return parse_json(raw, start, end)
 
 
 def _rewritten(raw):
     """The data of a document a client parsed and wrote again, with other spacing or order."""
     if len(raw) > limits.MAX_REWRITTEN_EXPORT:
-        raise invalid("not an export of this service")
+        raise _refusal()
     document = parse_json(raw)
     if not isinstance(document, dict) or set(document) != {"data", "digest", "format"}:
-        raise invalid("not an export of this service")
+        raise _refusal()
     if document["format"] not in ACCEPTED:
-        raise invalid("not an export of this service")
+        raise _refusal()
     if hashlib.sha256(canonical(document["data"]).encode("ascii")).hexdigest() != document["digest"]:
-        raise invalid("not an export of this service")
+        raise _refusal()
     return document["data"]

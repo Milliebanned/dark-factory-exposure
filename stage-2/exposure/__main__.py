@@ -4,11 +4,13 @@ import os
 import signal
 import sys
 
+from . import limits
 from .server import Server
 from .service import Service
 
 
 def main():
+    limits.cap_memory()
     directory = os.environ.get("DATA_DIR", "/data")
     os.makedirs(directory, exist_ok=True)
     service = Service(os.path.join(directory, "exposure.db"))

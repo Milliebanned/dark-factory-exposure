@@ -1,6 +1,7 @@
 """The service: one state, one store, one lock around both."""
 
 import hashlib
+import sqlite3
 import threading
 
 from . import bodies, commands, queries, transfer, validation, versions
@@ -105,7 +106,7 @@ class Service:
         try:
             body, unreadable = validation.parse_json(raw), None
         except ApiError as error:
-            body, unreadable = None, error
+            body, unreadable = None, error.message
 
         with self.lock:
             held = self.authenticate(authorization, roles)
@@ -114,7 +115,7 @@ class Service:
             elif operation in ("scan", "change"):
                 self.visible_deployment(held, target)
             if unreadable is not None:
-                raise unreadable
+                raise invalid(unreadable)
             check(body)
             if key is None or not 1 <= len(key) <= 200:
                 raise invalid("Idempotency-Key must be 1 to 200 characters")
@@ -196,7 +197,7 @@ class Service:
         with self.lock:
             try:
                 self.store.replace(records, replies)
-            except (ValueError, TypeError, OverflowError):
+            except (ValueError, TypeError, OverflowError, sqlite3.DataError):
                 raise invalid("not an export of this service") from None
             self._changed()
             self.state = state
