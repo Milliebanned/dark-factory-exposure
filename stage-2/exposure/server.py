@@ -5,11 +5,12 @@ import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import limits
 from .errors import ApiError, invalid, not_found
 from .routes import dispatch
 from .storage import canonical
 
-MAX_BODY = 512 * 1024 * 1024
+DRAIN_LIMIT = 2048 * limits.MEGABYTE
 
 
 class Server(ThreadingHTTPServer):
@@ -19,6 +20,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, service):
         super().__init__(address, Handler)
         self.service = service
+        self.budget = limits.Budget(limits.BUDGET)
 
     def server_bind(self):
         # HTTPServer looks up the host's name here, which can stall without a network.
@@ -37,9 +39,21 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 75
 
     def _serve(self):
+        held = 0
         try:
-            raw = self._read_body()
-            status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
+            chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
+            limit = limits.MAX_EXPORT if self.path.startswith("/_test/import") else limits.MAX_BODY
+            length = None if chunked else self._content_length()
+            expected = limit if chunked else (length if length <= limit else 0)
+            if expected > limits.LARGE:
+                held = self.server.budget.take(expected)
+            raw = self._read_chunks(limit) if chunked else self._read_body(length, limit)
+            if held:
+                with self.server.budget.working:
+                    status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
+                    del raw
+            else:
+                status, body = dispatch(self.server.service, self.command, self.path, self.headers, raw)
         except ApiError as error:
             status, body = error.status, canonical(error.body()).encode("ascii")
         except (ConnectionError, TimeoutError):
@@ -48,37 +62,57 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             status = 500
             body = canonical(ApiError(500, "internal_error", "unexpected failure").body()).encode("ascii")
+        finally:
+            if held:
+                self.server.budget.give_back(held)
         self._answer(status, body)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _serve
 
-    def _read_body(self):
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            return self._read_chunks()
+    def _content_length(self):
         length = self.headers.get("Content-Length", "0").strip()
-        if not (length.isascii() and length.isdigit()) or int(length) > MAX_BODY:
+        if not (length.isascii() and length.isdigit()) or int(length) > DRAIN_LIMIT:
             self.close_connection = True
             raise invalid("bad Content-Length")
-        return self.rfile.read(int(length))
+        return int(length)
 
-    def _read_chunks(self):
+    def _read_body(self, length, limit):
+        """The body, or None after discarding one that is over the limit."""
+        if length <= limit:
+            return self.rfile.read(length)
+        while length:
+            piece = self.rfile.read(min(length, limits.MEGABYTE))
+            if not piece:
+                break
+            length -= len(piece)
+        return None
+
+    def _read_chunks(self, limit):
         chunks, total = [], 0
         try:
             while True:
                 size = int(self.rfile.readline(1024).split(b";")[0], 16)
                 total += size
-                if size < 0 or total > MAX_BODY:
+                if size < 0 or total > DRAIN_LIMIT:
                     raise ValueError
                 if size == 0:
                     break
-                chunks.append(self.rfile.read(size))
+                while size:
+                    piece = self.rfile.read(min(size, limits.MEGABYTE))
+                    if not piece:
+                        raise ValueError
+                    size -= len(piece)
+                    if total <= limit:
+                        chunks.append(piece)
+                    else:
+                        chunks.clear()
                 self.rfile.readline(1024)
             while self.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
                 pass
         except ValueError:
             self.close_connection = True
             raise invalid("bad chunked body") from None
-        return b"".join(chunks)
+        return b"".join(chunks) if total <= limit else None
 
     def _answer(self, status, body):
         self.send_response(status)

@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import packages, versions
+from . import limits, packages, versions
 from .errors import invalid
 
 _PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -43,7 +43,18 @@ def _reject_constant(_text):
     raise ValueError("not JSON")
 
 
+def _too_many(raw):
+    if len(raw) <= limits.MAX_CONTAINERS:
+        return False
+    return raw.count(b"{") + raw.count(b"[") > limits.MAX_CONTAINERS or raw.count(b",") > limits.MAX_ITEMS
+
+
 def parse_json(raw):
+    """The value of a body; None stands for a body that was too large to keep."""
+    if raw is None:
+        raise invalid("body is too large")
+    if _too_many(raw):
+        raise invalid("body holds too many values")
     if _too_deep(raw):
         raise invalid("body is nested too deeply")
     try:
