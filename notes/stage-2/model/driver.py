@@ -1,0 +1,543 @@
+import argparse
+import http.client
+import json
+import random
+import sys
+import urllib.parse
+
+from versions import ECOSYSTEMS, compare_versions, parse_version
+
+VERSIONS = {
+    "plain": ["1.0.0", "1.2.0", "1.10.0", "2.0.0", "0.9.9"],
+    "wren": ["1.0.0-rc.1", "1.0.0", "1.2.0-alpha", "1.2.0", "1.10.0"],
+    "heron": ["1.0.dev0", "1.0a1", "1.0", "1.2", "2.0.post1"],
+    "crane": ["1.0~rc1", "1.0", "1.2-1", "1.10", "2:0.9-1"],
+}
+
+
+class Client:
+    def __init__(self, base):
+        parts = urllib.parse.urlsplit(base)
+        self.host = parts.hostname
+        self.port = parts.port or 80
+        self.prefix = parts.path.rstrip("/")
+
+    def request(self, method, path, body=None, token=None, headers=None, raw=None):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
+        hdrs = {}
+        if token is not None:
+            hdrs["Authorization"] = "Bearer " + token
+        if body is not None or raw is not None:
+            hdrs["Content-Type"] = "application/json"
+        if headers:
+            hdrs.update(headers)
+        if raw is not None:
+            payload = raw
+        elif body is not None:
+            payload = json.dumps(body)
+        else:
+            payload = None
+        conn.request(method, self.prefix + path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", "replace")
+        conn.close()
+        try:
+            parsed = json.loads(text) if text else None
+        except ValueError:
+            parsed = text
+        return resp.status, parsed
+
+
+def slot_key(upgrade):
+    eco = upgrade.get("ecosystem", "plain")
+    version = upgrade["version"]
+    if eco == "plain":
+        return ("plain", upgrade["deployment_id"], upgrade["package"], version)
+    parsed = parse_version(eco, version)
+    return ("shared", eco, upgrade["package"], json.dumps(parsed[1:], sort_keys=True))
+
+
+def dep_values(dep, day):
+    crit = dep["base_criticality"]
+    windows = dep["base_windows"]
+    for change in dep["changes"]:
+        if change["day"] <= day:
+            if change["criticality"] is not None:
+                crit = change["criticality"]
+            if change["windows"] is not None:
+                windows = change["windows"]
+    return crit, windows
+
+
+def check_plan(plan_view, state_payload, stage):
+    day = plan_view["day"]
+    slots = plan_view["slots"]
+    upgrades = plan_view["upgrades"]
+    errors = []
+    deployments = state_payload["deployments"]
+    releases = {
+        (item["ecosystem"], item["package"]): item["entries"]
+        for item in state_payload["releases"]
+    }
+    advisories = state_payload["advisories"]
+    used = set()
+    seen_pairs = set()
+    for upgrade in upgrades:
+        eco = upgrade.get("ecosystem", "plain")
+        dep_id = upgrade.get("deployment_id")
+        package = upgrade.get("package")
+        version = upgrade.get("version")
+        if dep_id not in deployments:
+            errors.append("unknown deployment " + str(dep_id))
+            continue
+        dep = deployments[dep_id]
+        crit, windows = dep_values(dep, day)
+        if day % 7 not in windows:
+            errors.append("window excludes day for " + dep_id)
+        for freeze in dep.get("freezes", []):
+            if freeze["from"] <= day <= freeze["until"]:
+                errors.append("deployment frozen " + dep_id)
+        running = None
+        for p in dep["packages"]:
+            if p.get("ecosystem", "plain") == eco and p["package"] == package:
+                running = p["version"]
+        if running is None:
+            errors.append("package not run " + str(package))
+            continue
+        pair = (dep_id, eco, package)
+        if pair in seen_pairs:
+            errors.append("duplicate deployment+package " + str(pair))
+        seen_pairs.add(pair)
+        entries = releases.get((eco, package), [])
+        match = [e for e in entries if compare_versions(eco, e["version"], version) == 0]
+        if not match:
+            errors.append("upgrade not released " + str(version))
+            continue
+        entry = match[0]
+        released_text = entry["version"]
+        if version != released_text:
+            errors.append("upgrade version text is not the released text")
+        if entry["yanked"]:
+            errors.append("upgrade to yanked release")
+        if compare_versions(eco, version, running) <= 0:
+            errors.append("upgrade not newer than running")
+        used.add(slot_key(upgrade))
+    if len(used) > slots:
+        errors.append("too many slots: %d > %d" % (len(used), slots))
+    if not errors and len(used) < slots:
+        for record in state_payload["exposures"]:
+            if record["closed_day"] is not None:
+                continue
+            dep_id = record["deployment_id"]
+            eco = record.get("ecosystem", "plain")
+            package = record["package"]
+            pair = (dep_id, eco, package)
+            if pair in seen_pairs:
+                continue
+            dep = deployments[dep_id]
+            crit, windows = dep_values(dep, day)
+            if day % 7 not in windows:
+                continue
+            if any(f["from"] <= day <= f["until"] for f in dep.get("freezes", [])):
+                continue
+            running = None
+            for p in dep["packages"]:
+                if p.get("ecosystem", "plain") == eco and p["package"] == package:
+                    running = p["version"]
+            if running is None:
+                continue
+            adv = advisories[record["advisory_id"]]
+            for entry in releases.get((eco, package), []):
+                if entry["yanked"]:
+                    continue
+                if compare_versions(eco, entry["version"], running) <= 0:
+                    continue
+                inside = False
+                for rng in adv["ranges"]:
+                    if rng["introduced"] is not None and compare_versions(eco, entry["version"], rng["introduced"]) < 0:
+                        continue
+                    if rng["fixed"] is not None and compare_versions(eco, entry["version"], rng["fixed"]) >= 0:
+                        continue
+                    inside = True
+                    break
+                if inside:
+                    continue
+                candidate = {"deployment_id": dep_id, "ecosystem": eco, "package": package, "version": entry["version"]}
+                if len(used | {slot_key(candidate)}) <= slots:
+                    errors.append("rule 4: further closing upgrade exists for %s %s %s" % (dep_id, package, entry["version"]))
+                    break
+            if errors:
+                break
+    return errors
+
+
+class Driver:
+    def __init__(self, model_url, product_url, seed, stage, log_path=None):
+        self.model = Client(model_url)
+        self.product = Client(product_url)
+        self.rng = random.Random(seed)
+        self.seed = seed
+        self.stage = stage
+        self.steps = []
+        self.failed = None
+        self.log_path = log_path
+        self.reset_tokens()
+
+    def reset_tokens(self):
+        self.tokens = {
+            "feed": "feed-token",
+            "scanner": "scan-token",
+            "ops": "ops-token",
+            "t1": "team-one",
+            "t2": "team-two",
+        }
+        self.highest = 0
+        self.advisory_ids = []
+        self.releases = []
+
+    def log(self, item):
+        self.steps.append(item)
+        if self.log_path:
+            with open(self.log_path, "a") as handle:
+                handle.write(json.dumps(item) + "\n")
+
+    def call(self, label, method, path, body=None, token=None, headers=None, raw=None, kind="normal"):
+        step = {
+            "label": label,
+            "method": method,
+            "path": path,
+            "body": body,
+            "raw": raw,
+            "token": token,
+            "headers": headers,
+            "kind": kind,
+        }
+        self.log(step)
+        m_status, m_body = self.model.request(method, path, body, token, headers, raw)
+        p_status, p_body = self.product.request(method, path, body, token, headers, raw)
+        if kind == "export":
+            if m_status != p_status or m_status != 200:
+                self.fail(step, (m_status, m_body), (p_status, p_body), "export status")
+            return m_status, m_body
+        if kind == "plan":
+            self.compare_plan(step, (m_status, m_body), (p_status, p_body))
+            return m_status, m_body
+        if kind == "skipcompare":
+            if m_status != p_status:
+                self.fail(step, (m_status, m_body), (p_status, p_body), "status differs")
+            return m_status, m_body
+        if kind in ("import_own", "import_check"):
+            if m_status != p_status:
+                self.fail(step, (m_status, m_body), (p_status, p_body), "import status")
+            return m_status, m_body
+        if m_status != p_status:
+            self.fail(step, (m_status, m_body), (p_status, p_body), "status differs")
+        elif m_status >= 400:
+            m_code = (m_body or {}).get("error", {}).get("code") if isinstance(m_body, dict) else None
+            p_code = (p_body or {}).get("error", {}).get("code") if isinstance(p_body, dict) else None
+            if m_code != p_code:
+                self.fail(step, (m_status, m_body), (p_status, p_body), "error code differs")
+        elif m_body != p_body:
+            self.fail(step, (m_status, m_body), (p_status, p_body), "answer differs")
+        return m_status, m_body
+
+    def fail(self, step, model_ans, product_ans, reason):
+        if self.failed is None:
+            self.failed = {
+                "seed": self.seed,
+                "step_index": len(self.steps) - 1,
+                "reason": reason,
+                "request": step,
+                "model": model_ans,
+                "product": product_ans,
+            }
+
+    def compare_plan(self, step, model_ans, product_ans):
+        m_status, m_body = model_ans
+        p_status, p_body = product_ans
+        if m_status != p_status:
+            self.fail(step, model_ans, product_ans, "plan status")
+            return
+        if m_status != 201:
+            if m_body != p_body:
+                self.fail(step, model_ans, product_ans, "plan refusal differs")
+            return
+        m_plan = m_body["plan"]
+        p_plan = p_body["plan"]
+        if m_plan["day"] != p_plan["day"] or m_plan["slots"] != p_plan["slots"]:
+            self.fail(step, model_ans, product_ans, "plan day/slots differ")
+            return
+        status, export = self.model.request("GET", "/_test/export")
+        if status != 200:
+            self.fail(step, model_ans, product_ans, "model export failed")
+            return
+        payload = export["payload"]
+        m_errors = check_plan(m_plan, payload, self.stage)
+        p_errors = check_plan(p_plan, payload, self.stage)
+        if m_errors:
+            self.fail(step, model_ans, product_ans, "model plan rule errors: " + "; ".join(m_errors))
+            return
+        if p_errors:
+            self.fail(step, model_ans, product_ans, "product plan rule errors: " + "; ".join(p_errors))
+            return
+
+    def reset_body(self):
+        return {
+            "teams": [
+                {"team_id": "t1", "token": self.tokens["t1"]},
+                {"team_id": "t2", "token": self.tokens["t2"]},
+            ],
+            "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0, 3]},
+                {"deployment_id": "d2", "team_id": "t1", "criticality": 5, "windows": [1, 4]},
+                {"deployment_id": "d3", "team_id": "t2", "criticality": 2, "windows": [2, 5]},
+            ],
+            "feed_token": self.tokens["feed"],
+            "scanner_token": self.tokens["scanner"],
+            "ops_token": self.tokens["ops"],
+        }
+
+    def expect(self, label, method, path, body=None, token=None, status=None, headers=None, raw=None, kind="normal"):
+        got_status, got_body = self.call(label, method, path, body, token, headers, raw, kind)
+        if self.failed:
+            return got_status, got_body
+        if status is not None and got_status != status:
+            self.failed = {
+                "seed": self.seed,
+                "step_index": len(self.steps) - 1,
+                "reason": "expected %s got %s" % (status, got_status),
+                "request": self.steps[-1],
+                "model": [got_status, got_body],
+                "product": [got_status, got_body],
+            }
+        return got_status, got_body
+
+    def bump(self, day):
+        if day > self.highest:
+            self.highest = day
+
+    def run(self):
+        self.expect("reset", "POST", "/_test/reset", self.reset_body(), status=204)
+        if self.failed:
+            return
+        self.expect("health", "GET", "/health", status=200)
+        self.expect("reset-invalid-extra", "POST", "/_test/reset", {**self.reset_body(), "extra": 1}, status=422)
+        self.expect("no-token", "GET", "/exposures", status=401)
+        self.expect("bad-token", "GET", "/exposures", token="nope", status=401)
+        self.expect("forbidden", "POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0}, token=self.tokens["scanner"], headers={"Idempotency-Key": "x1"}, status=403)
+        self.expect("route-404", "GET", "/nothing", status=404)
+        self.expect("method-404", "GET", "/releases", status=404)
+        self.expect("bad-json", "POST", "/releases", token=self.tokens["feed"], raw="{bad", headers={"Idempotency-Key": "x2"}, status=422)
+        self.expect("missing-idem", "POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0}, token=self.tokens["feed"], status=422)
+        self.expect("extra-field", "POST", "/releases", {"package": "libz", "version": "1.0.0", "day": 0, "x": 1}, token=self.tokens["feed"], headers={"Idempotency-Key": "x3"}, status=422)
+        self.expect("bool-day", "POST", "/releases", {"package": "libz", "version": "1.0.0", "day": True}, token=self.tokens["feed"], headers={"Idempotency-Key": "x4"}, status=422)
+        self.expect("float-day", "POST", "/releases", token=self.tokens["feed"], raw='{"package":"libz","version":"1.0.0","day":1.0}', headers={"Idempotency-Key": "x5"}, status=422)
+        self.expect("bad-version", "POST", "/releases", {"package": "libz", "version": "1.0", "day": 0}, token=self.tokens["feed"], headers={"Idempotency-Key": "x6"}, status=422)
+        self.expect("bad-name", "POST", "/releases", {"package": "LibZ", "version": "1.0.0", "day": 0}, token=self.tokens["feed"], headers={"Idempotency-Key": "x7"}, status=422)
+        self.expect("bad-eco", "POST", "/releases", {"ecosystem": "npm", "package": "libz", "version": "1.0.0", "day": 0}, token=self.tokens["feed"], headers={"Idempotency-Key": "x8"}, status=422)
+
+        packages = [
+            ("plain", "libz"),
+            ("wren", "libz"),
+            ("heron", "core"),
+            ("crane", "tool"),
+        ]
+        if self.stage == 1:
+            packages = [("plain", "libz"), ("plain", "core"), ("plain", "tool")]
+        key_counter = 0
+        for eco, package in packages:
+            for version in VERSIONS[eco]:
+                key_counter += 1
+                body = {"package": package, "version": version, "day": 0}
+                if self.stage >= 2:
+                    body["ecosystem"] = eco
+                self.expect("release-%s-%s-%s" % (eco, package, version), "POST", "/releases", body, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-%d" % key_counter}, status=201)
+                if self.failed:
+                    return
+                self.releases.append((eco, package, version))
+        first = {"package": "libz", "version": "1.0.0", "day": 0}
+        if self.stage >= 2:
+            first["ecosystem"] = "plain"
+        self.expect("release-repeat-replay", "POST", "/releases", first, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-1"}, status=201)
+        self.expect("release-already", "POST", "/releases", first, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-already"}, status=409)
+        self.expect("release-repeat-reuse", "POST", "/releases", {**first, "day": 1}, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-1"}, status=409)
+        other_path_body = {"advisory_id": "Z1", "package": "libz", "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}], "severity": 1, "likelihood": 1, "day": 0, **({"ecosystem": "plain"} if self.stage >= 2 else {})}
+        self.expect("release-repeat-path", "POST", "/advisories", other_path_body, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-1"}, status=409)
+
+        advisories = [
+            ("A1", "plain", "libz", [{"introduced": "1.0.0", "fixed": "1.2.0"}], 75, 120, 0),
+            ("A2", "plain", "libz", [{"introduced": None, "fixed": "1.10.0"}], 95, 50, 0),
+            ("A3", "wren", "libz", [{"introduced": "1.0.0-rc.1", "fixed": "1.2.0"}], 45, 200, 0),
+            ("A4", "heron", "core", [{"introduced": "1.0a1", "fixed": "1.2"}], 85, 10, 0),
+            ("A5", "crane", "tool", [{"introduced": "1.0", "fixed": "1.10"}], 30, 900, 0),
+        ]
+        if self.stage == 1:
+            advisories = [
+                ("A1", "plain", "libz", [{"introduced": "1.0.0", "fixed": "1.2.0"}], 75, 120, 0),
+                ("A2", "plain", "libz", [{"introduced": None, "fixed": "1.10.0"}], 95, 50, 0),
+                ("A3", "plain", "core", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 45, 200, 0),
+                ("A4", "plain", "tool", [{"introduced": None, "fixed": None}], 85, 10, 0),
+            ]
+        for adv_id, eco, package, ranges, severity, likelihood, day in advisories:
+            body = {"advisory_id": adv_id, "package": package, "ranges": ranges, "severity": severity, "likelihood": likelihood, "day": day}
+            if self.stage >= 2:
+                body["ecosystem"] = eco
+            self.expect("advisory-" + adv_id, "POST", "/advisories", body, token=self.tokens["feed"], headers={"Idempotency-Key": "adv-" + adv_id}, status=201)
+            if self.failed:
+                return
+            self.advisory_ids.append((adv_id, eco, package))
+        self.expect("advisory-dup", "POST", "/advisories", {"advisory_id": "A1", "package": "libz", "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}], "severity": 1, "likelihood": 1, "day": 0, **({"ecosystem": "plain"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "adv-dup"}, status=409)
+        self.expect("advisory-bad-range", "POST", "/advisories", {"advisory_id": "B1", "package": "libz", "ranges": [{"introduced": "1.2.0", "fixed": "1.0.0"}], "severity": 1, "likelihood": 1, "day": 0, **({"ecosystem": "plain"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "adv-bad-range"}, status=422)
+        self.expect("advisory-bad-sev", "POST", "/advisories", {"advisory_id": "B2", "package": "libz", "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}], "severity": 101, "likelihood": 1, "day": 0, **({"ecosystem": "plain"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "adv-bad-sev"}, status=422)
+        self.expect("advisory-unknown-get", "GET", "/advisories/Z9", token=self.tokens["ops"], status=404)
+        self.expect("advisory-get", "GET", "/advisories/A1", token=self.tokens["ops"], status=200)
+
+        plan0 = [("d1", "plain", "libz", "1.0.0"), ("d2", "wren", "libz", "1.0.0-rc.1"), ("d3", "heron", "core", "1.0a1")]
+        if self.stage == 1:
+            plan0 = [("d1", "plain", "libz", "1.0.0"), ("d2", "plain", "tool", "1.0.0"), ("d3", "plain", "core", "1.0.0")]
+        for dep_id, eco, package, version in plan0:
+            entry = {"package": package, "version": version}
+            if self.stage >= 2:
+                entry["ecosystem"] = eco
+            self.expect("scan-" + dep_id, "POST", "/deployments/%s/scans" % dep_id, {"day": 0, "packages": [entry]}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-" + dep_id}, status=200)
+            if self.failed:
+                return
+        self.expect("scan-unknown-release", "POST", "/deployments/d1/scans", {"day": 0, "packages": [{"package": "libz", "version": "9.9.9", **({"ecosystem": "plain"} if self.stage >= 2 else {})}]}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-unknown"}, status=409)
+        self.expect("scan-duplicate", "POST", "/deployments/d1/scans", {"day": 0, "packages": [{"package": "libz", "version": "1.0.0", **({"ecosystem": "plain"} if self.stage >= 2 else {})}, {"package": "libz", "version": "1.2.0", **({"ecosystem": "plain"} if self.stage >= 2 else {})}]}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-dup"}, status=422)
+        self.expect("scan-unknown-dep", "POST", "/deployments/d9/scans", {"day": 0, "packages": []}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-nodep"}, status=404)
+        self.expect("scan-empty", "POST", "/deployments/d3/scans", {"day": 1, "packages": []}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-empty"}, status=200)
+        self.bump(1)
+        self.expect("release-stale", "POST", "/releases", {"package": "core", "version": "3.0.0", "day": 0, **({"ecosystem": "heron"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-stale"}, status=409)
+        self.expect("release-stale-replay", "POST", "/releases", {"package": "core", "version": "3.0.0", "day": 0, **({"ecosystem": "heron"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-stale"}, status=409)
+        self.expect("team-own", "GET", "/deployments/d1", token=self.tokens["t1"], status=200)
+        self.expect("team-other", "GET", "/deployments/d3", token=self.tokens["t1"], status=404)
+        self.expect("ops-get", "GET", "/deployments/d1", token=self.tokens["ops"], status=200)
+        self.expect("exposures-ops", "GET", "/exposures", token=self.tokens["ops"], status=200)
+        self.expect("exposures-team", "GET", "/exposures", token=self.tokens["t1"], status=200)
+        self.expect("exposures-team-other", "GET", "/exposures?deployment_id=d3", token=self.tokens["t1"], status=404)
+        self.expect("exposures-unknown", "GET", "/exposures?deployment_id=d9", token=self.tokens["ops"], status=404)
+        self.expect("exposures-bad-limit", "GET", "/exposures?limit=0", token=self.tokens["ops"], status=422)
+        self.expect("exposures-big-limit", "GET", "/exposures?limit=501", token=self.tokens["ops"], status=422)
+        self.expect("exposures-bad-after", "GET", "/exposures?after=d1", token=self.tokens["ops"], status=422)
+        self.expect("exposures-limit-after", "GET", "/exposures?limit=1&after=d1/A1", token=self.tokens["ops"], status=200)
+        if self.stage >= 2:
+            self.expect("exposures-bad-eco", "GET", "/exposures?ecosystem=npm", token=self.tokens["ops"], status=422)
+            self.expect("exposures-empty-eco", "GET", "/exposures?ecosystem=", token=self.tokens["ops"], status=422)
+            self.expect("exposures-eco", "GET", "/exposures?ecosystem=plain", token=self.tokens["ops"], status=200)
+        self.expect("summary", "GET", "/summary", token=self.tokens["ops"], status=200)
+        self.expect("summary-team", "GET", "/summary", token=self.tokens["t1"], status=403)
+
+        self.expect("exploited", "POST", "/advisories/A1/exploited", {"day": 2}, token=self.tokens["feed"], headers={"Idempotency-Key": "exp-A1"}, status=200)
+        self.bump(2)
+        self.expect("exploited-again", "POST", "/advisories/A1/exploited", {"day": 3}, token=self.tokens["feed"], headers={"Idempotency-Key": "exp-A1-2"}, status=409)
+        self.expect("exploited-replay", "POST", "/advisories/A1/exploited", {"day": 2}, token=self.tokens["feed"], headers={"Idempotency-Key": "exp-A1"}, status=200)
+        self.expect("summary-2", "GET", "/summary", token=self.tokens["ops"], status=200)
+
+        self.expect("change", "POST", "/deployments/d1/changes", {"day": 3, "criticality": 5, "windows": [3, 6]}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-d1"}, status=200)
+        self.bump(3)
+        self.expect("change-replay", "POST", "/deployments/d1/changes", {"day": 3, "criticality": 5, "windows": [3, 6]}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-d1"}, status=200)
+        self.expect("change-empty", "POST", "/deployments/d1/changes", {"day": 3}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-empty"}, status=422)
+        self.expect("change-bad-window", "POST", "/deployments/d1/changes", {"day": 3, "windows": []}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-badwin"}, status=422)
+        self.expect("change-stale", "POST", "/deployments/d1/changes", {"day": 2, "criticality": 4}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-stale"}, status=409)
+        self.expect("change-stale-replay", "POST", "/deployments/d1/changes", {"day": 2, "criticality": 4}, token=self.tokens["ops"], headers={"Idempotency-Key": "chg-stale"}, status=409)
+        self.expect("summary-3", "GET", "/summary", token=self.tokens["ops"], status=200)
+
+        if self.stage >= 2:
+            self.expect("freeze-team", "POST", "/freezes", {"deployment_id": "d1", "from": 7, "until": 9, "day": 3}, token=self.tokens["t1"], headers={"Idempotency-Key": "frz-1"}, status=201)
+            self.expect("freeze-other", "POST", "/freezes", {"deployment_id": "d3", "from": 7, "until": 9, "day": 3}, token=self.tokens["t1"], headers={"Idempotency-Key": "frz-2"}, status=404)
+            self.expect("freeze-bad-range", "POST", "/freezes", {"deployment_id": "d1", "from": 3, "until": 2, "day": 3}, token=self.tokens["ops"], headers={"Idempotency-Key": "frz-3"}, status=422)
+            self.expect("freeze-bad-id", "POST", "/freezes", {"deployment_id": "bad/id", "from": 3, "until": 4, "day": 3}, token=self.tokens["ops"], headers={"Idempotency-Key": "frz-4"}, status=422)
+            self.expect("yank-before", "POST", "/yanks", {"ecosystem": "heron", "package": "core", "version": "2.0.post1", "day": 3}, token=self.tokens["feed"], headers={"Idempotency-Key": "yank-1"}, status=200)
+            self.expect("yank-again", "POST", "/yanks", {"ecosystem": "heron", "package": "core", "version": "2.0.post1", "day": 3}, token=self.tokens["feed"], headers={"Idempotency-Key": "yank-2"}, status=409)
+            self.expect("yank-unknown", "POST", "/yanks", {"ecosystem": "heron", "package": "core", "version": "9.9", "day": 3}, token=self.tokens["feed"], headers={"Idempotency-Key": "yank-3"}, status=409)
+            self.expect("yank-bad-version", "POST", "/yanks", {"ecosystem": "heron", "package": "core", "version": "nope", "day": 3}, token=self.tokens["feed"], headers={"Idempotency-Key": "yank-4"}, status=422)
+
+        self.expect("plan-small", "POST", "/plans", {"day": 10, "slots": 1}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-10"}, status=201, kind="plan")
+        self.bump(10)
+        self.expect("plan-repeat", "POST", "/plans", {"day": 10, "slots": 1}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-10"}, status=201, kind="plan")
+        self.expect("plan-already", "POST", "/plans", {"day": 10, "slots": 5}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-10b"}, status=409)
+        self.expect("plan-zero", "POST", "/plans", {"day": 11, "slots": 0}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-11"}, status=201, kind="plan")
+        self.bump(11)
+        self.expect("plan-big", "POST", "/plans", {"day": 12, "slots": 1000}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-12"}, status=201, kind="plan")
+        self.bump(12)
+        self.expect("plan-stale", "POST", "/plans", {"day": 9, "slots": 1}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-stale"}, status=409)
+        self.expect("plan-bad-slots", "POST", "/plans", {"day": 13, "slots": 1001}, token=self.tokens["ops"], headers={"Idempotency-Key": "plan-bad"}, status=422)
+
+        self.expect("scan-day12-1", "POST", "/deployments/d1/scans", {"day": 12, "packages": [{"package": "libz", "version": "1.2.0", **({"ecosystem": "plain"} if self.stage >= 2 else {})}]}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-d1-12"}, status=200)
+        self.expect("scan-day12-2", "POST", "/deployments/d2/scans", {"day": 12, "packages": [{"package": "libz", "version": "1.2.0", **({"ecosystem": "wren"} if self.stage >= 2 else {})}]}, token=self.tokens["scanner"], headers={"Idempotency-Key": "scan-d2-12"}, status=200)
+        self.expect("summary-12", "GET", "/summary", token=self.tokens["ops"], status=200)
+        self.expect("exposures-12", "GET", "/exposures", token=self.tokens["ops"], status=200)
+
+        self.expect("token-ops-forbidden", "POST", "/tokens", {"team_id": "t1", "token": "new", "day": 12}, token=self.tokens["t1"], headers={"Idempotency-Key": "tok-0"}, status=403)
+        self.expect("token-both", "POST", "/tokens", {"team_id": "t1", "role": "feed", "token": "new", "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-1"}, status=422)
+        self.expect("token-none", "POST", "/tokens", {"token": "new", "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-2"}, status=422)
+        self.expect("token-bad-team", "POST", "/tokens", {"team_id": "bad/id", "token": "new", "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-3"}, status=422)
+        self.expect("token-unknown-team", "POST", "/tokens", {"team_id": "t9", "token": "new", "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-4"}, status=404)
+        self.expect("token-taken", "POST", "/tokens", {"team_id": "t1", "token": self.tokens["t2"], "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-5"}, status=409)
+        old_ops = self.tokens["ops"]
+        self.expect("token-rotate-feed", "POST", "/tokens", {"role": "feed", "token": "feed-token-2", "day": 12}, token=self.tokens["ops"], headers={"Idempotency-Key": "tok-6"}, status=200)
+        self.expect("old-feed-token", "POST", "/releases", {"package": "libz", "version": "2.0.0", "day": 12, **({"ecosystem": "plain"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-old"}, status=401)
+        self.tokens["feed"] = "feed-token-2"
+        self.expect("new-feed-replay-scoped", "POST", "/releases", first, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-1"}, status=201)
+        self.expect("new-feed-release", "POST", "/releases", {"package": "libz", "version": "3.0.0", "day": 12, **({"ecosystem": "plain"} if self.stage >= 2 else {})}, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-new"}, status=201)
+        self.expect("tokens-keep-ops", "GET", "/summary", token=old_ops, status=200)
+
+        if self.stage >= 2:
+            self.expect("dashboard-get", "GET", "/dashboard", status=200, kind="skipcompare")
+
+        for i in range(12):
+            day = self.highest + self.rng.choice([0, 0, 1])
+            slots = self.rng.choice([0, 1, 2, 3, 50])
+            self.expect("fuzz-plan-%d" % i, "POST", "/plans", {"day": day, "slots": slots}, token=self.tokens["ops"], headers={"Idempotency-Key": "fuzz-plan-%d" % i}, status=None, kind="plan")
+            if self.failed:
+                return
+            if self.steps[-1] is None:
+                pass
+            self.bump(day)
+
+        self.expect("summary-end", "GET", "/summary", token=self.tokens["ops"], status=200)
+        self.expect("exposures-end", "GET", "/exposures?limit=500", token=self.tokens["ops"], status=200)
+
+        status, model_export = self.call("export", "GET", "/_test/export", kind="export")
+        if self.failed:
+            return
+        status, product_export = self.product.request("GET", "/_test/export")
+        if status != 200:
+            self.fail({"label": "product-export"}, [200, None], [status, product_export], "product export failed")
+            return
+        reset_body = self.reset_body()
+        self.expect("reset-before-import", "POST", "/_test/reset", reset_body, status=204)
+        self.expect("import-model", "POST", "/_test/import", model_export, kind="import_own")
+        if self.failed:
+            return
+        self.product.request("POST", "/_test/import", product_export)
+        if self.stage >= 2:
+            self.expect("import-mutated", "POST", "/_test/import", {**model_export, "marker": "changed"}, kind="import_check", status=422)
+        self.expect("after-import-summary", "GET", "/summary", token=self.tokens["ops"], status=200)
+        self.expect("after-import-exposures", "GET", "/exposures", token=self.tokens["ops"], status=200)
+        self.expect("after-import-advisory", "GET", "/advisories/A1", token=self.tokens["ops"], status=200)
+        self.expect("after-import-replay", "POST", "/releases", first, token=self.tokens["feed"], headers={"Idempotency-Key": "rel-1"}, status=201)
+
+    def report(self):
+        if self.failed is None:
+            print(json.dumps({"seed": self.seed, "status": "match", "steps": len(self.steps)}))
+            return 0
+        print(json.dumps(self.failed, indent=2, sort_keys=True))
+        return 1
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--product", required=True)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--stage", type=int, default=2)
+    parser.add_argument("--log", default=None)
+    args = parser.parse_args()
+    driver = Driver(args.model, args.product, args.seed, args.stage, args.log)
+    driver.run()
+    sys.exit(driver.report())
+
+
+if __name__ == "__main__":
+    main()
