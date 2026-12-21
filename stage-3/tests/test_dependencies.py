@@ -85,6 +85,46 @@ def read_plan(world, answer):
     return plan
 
 
+class Requirements(unittest.TestCase):
+    def test_what_a_release_may_require(self):
+        client = Client()
+        client.reset(fleet())
+        rng = {"introduced": "1.0.0", "fixed": "2.0.0"}
+        bad = [
+            None, "x", {}, [{"package": "app", "range": rng}], [{"package": "b", "range": rng}, {"package": "b", "range": rng}],
+            [{"package": "b", "range": rng, "ecosystem": "plain"}], [{"package": "b"}], [{"range": rng}],
+            [{"package": "b", "range": {"introduced": "1.0.0"}}], [{"package": "b", "range": {"introduced": "2.0.0", "fixed": "1.0.0"}}],
+            [{"package": "b", "range": {"introduced": "1.0.0", "fixed": "1.0.0"}}], [{"package": "b", "range": {"introduced": "x", "fixed": None}}],
+            [{"package": "B", "range": rng}], [{"package": f"p{i}", "range": rng} for i in range(11)],
+        ]
+        for requires in bad:
+            status, _answer = client.post("/releases", "feed", {"package": "app", "version": "1.0.0", "day": 0, "requires": requires})
+            self.assertEqual(status, 422, requires)
+        status, _answer = client.post("/releases", "feed", {"package": "app", "version": "1.0.0", "day": 0, "ecosystem": "wren",
+                                                           "requires": [{"package": "b", "range": {"introduced": "1.0.0", "fixed": "1.2"}}]})
+        self.assertEqual(status, 422)  # a bound must be a version of the release's ecosystem
+        ten = [{"package": f"p{i}", "range": {"introduced": None, "fixed": None}} for i in range(10)]
+        status, answer = client.post("/releases", "feed", {"package": "app", "version": "1.0.0", "day": 0, "requires": ten})
+        self.assertEqual((status, answer["release"]["requires"]), (201, ten))
+        status, answer = client.post("/releases", "feed", {"package": "app", "version": "1.1.0", "day": 0})
+        self.assertEqual((status, answer["release"]["requires"]), (201, []))
+
+    def test_via_follows_every_listed_requirement(self):
+        client = Client()
+        client.reset(fleet([{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]))
+        link = lambda name: [{"package": name, "range": {"introduced": "9.0.0", "fixed": None}}]  # noqa: E731
+        for name, requires in (("top", link("mid")), ("other", link("mid")), ("mid", link("base")), ("base", []), ("loopa", link("loopb")), ("loopb", link("loopa")), ("alone", [])):
+            client.post("/releases", "feed", {"package": name, "version": "1.0.0", "day": 0, "requires": requires})
+        client.post("/releases", "feed", {"package": "base", "version": "1.1.0", "day": 0})
+        for name in ("base", "loopa", "loopb", "alone"):
+            client.post("/advisories", "feed", {"advisory_id": f"A-{name}", "package": name, "ranges": [{"introduced": None, "fixed": None}],
+                                                "severity": 10, "likelihood": 0, "day": 0})
+        client.scan("d1", {name: "1.0.0" for name in ("top", "other", "mid", "base", "loopa", "loopb", "alone")}, day=1)
+        _status, answer = client.get("/exposures", "ops")
+        via = {found["package"]: found["via"] for found in answer["exposures"]}
+        self.assertEqual(via, {"base": ["other", "top"], "loopa": [], "loopb": [], "alone": ["alone"]})
+
+
 class Plans(unittest.TestCase):
     def test_plans_obey_rules_three_and_four_on_small_random_deployments(self):
         rng = random.Random(11)
