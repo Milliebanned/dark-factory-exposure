@@ -4,7 +4,7 @@ import hashlib
 import sqlite3
 import threading
 
-from . import bodies, commands, queries, transfer, validation, versions
+from . import bodies, commands, history, queries, transfer, validation, versions
 from .errors import ApiError, conflict, invalid, not_found
 from .state import State
 from .storage import Store, canonical
@@ -61,11 +61,22 @@ class Service:
             raise not_found("unknown deployment")
         return found
 
-    def get_deployment(self, authorization, deployment_id):
+    def _as_of(self, query):
+        """The day an `as_of` parameter names, or None without one."""
+        text = query.get("as_of")
+        if text is None:
+            return None
+        if text.isascii() and text.isdigit() and len(text.lstrip("0")) <= 30:
+            day = int(text)
+            if self.state.floor <= day <= self.state.day:
+                return day
+        raise invalid("as_of must be a day that can be read")
+
+    def get_deployment(self, authorization, deployment_id, query):
         with self.lock:
             caller = self.authenticate(authorization, ("ops", "team"))
             self.visible_deployment(caller, deployment_id)
-            return queries.deployment(self.state, deployment_id)
+            return queries.deployment(self.state, deployment_id, self._as_of(query))
 
     def get_advisory(self, authorization, advisory_id):
         with self.lock:
@@ -80,16 +91,17 @@ class Service:
             ecosystem = query.get("ecosystem")
             if ecosystem is not None and ecosystem not in versions.ECOSYSTEMS:
                 raise invalid("unknown ecosystem")
+            as_of = self._as_of(query)
             deployment_id = query.get("deployment_id")
             if deployment_id is not None:
                 self.visible_deployment(caller, deployment_id)
             team_id = caller["team_id"] if caller["role"] == "team" else None
-            return queries.exposures(self.state, team_id, deployment_id, ecosystem, limit, after)
+            return queries.exposures(self.state, team_id, deployment_id, ecosystem, limit, after, as_of)
 
-    def get_summary(self, authorization):
+    def get_summary(self, authorization, query):
         with self.lock:
             self.authenticate(authorization, ("ops",))
-            return queries.summary(self.state)
+            return queries.summary(self.state, self._as_of(query))
 
     def _require_advisory(self, advisory_id):
         if advisory_id not in self.state.advisories:
@@ -134,7 +146,7 @@ class Service:
                 if body["day"] < self.state.day:
                     raise conflict("stale_time", "day is older than one already accepted")
                 status, answer, records = command(self.state, body, target)
-                records = [*records, ("meta", "day", body["day"])]
+                records = [*history.extend(self.state, records, body["day"]), ("meta", "day", body["day"])]
             except ApiError as refusal:
                 status, answer, records = refusal.status, refusal.body(), []
             text = canonical(answer)
@@ -174,6 +186,7 @@ class Service:
             )
             for entry in body["deployments"]
         ]
+        records = history.extend(State(), records, 0)
         state = State()
         state.apply(records)
         with self.lock:

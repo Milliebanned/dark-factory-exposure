@@ -7,19 +7,19 @@ document is refused and a reformatted copy of a genuine one is still accepted.
 import hashlib
 import re
 
-from . import limits
+from . import history, limits
 from .errors import invalid
 from .state import KINDS, State
 from .storage import canonical
 from .validation import parse_json
 
-FORMAT = "exposure-export-2"
-# A stage-1 export has the same shape: every package in it is `plain`, and its records
-# simply hold no yank and no freeze.
-ACCEPTED = (FORMAT, "exposure-export-1")
+FORMAT = "exposure-export-3"
+# Exports of the earlier stages have the same shape. Their records hold less: no
+# requirements and no history, and at stage 1 no ecosystem, yank or freeze.
+ACCEPTED = (FORMAT, "exposure-export-2", "exposure-export-1")
 
 _HEAD = b'{"data":'
-_TAIL = re.compile(rb',"digest":"([0-9a-f]{64})","format":"exposure-export-[12]"\}\s*\Z')
+_TAIL = re.compile(rb',"digest":"([0-9a-f]{64})","format":"(exposure-export-[123])"\}\s*\Z')
 
 
 def export(records, replies):
@@ -34,13 +34,15 @@ def restore(raw):
     if raw is None:
         raise _refusal()
     try:
-        data = _as_written(raw)
-        if data is None:
-            data = _rewritten(raw)
+        data, made_by = _as_written(raw) or _rewritten(raw)
         records = sorted((tuple(row) for row in data["records"]), key=lambda row: KINDS.index(row[0]))
         replies = [[caller, key, path, body, status, packed] for caller, key, path, body, status, packed in data["replies"]]
         state = State()
         state.apply(records)
+        if made_by != FORMAT:
+            added = history.seal(state)
+            state.apply(added)
+            records += added
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         # Made here, not held in a variable: an exception a frame still names keeps that
         # frame, and the parsed document with it, until the collector finds the cycle.
@@ -53,7 +55,7 @@ def _refusal():
 
 
 def _as_written(raw):
-    """The data of a document that is byte for byte as exported, checked before parsing."""
+    """(data, format) of a document byte for byte as exported, checked before parsing, or None."""
     tail = _TAIL.search(raw, max(0, len(raw) - 200))
     # The service writes ASCII only; anything else takes the path for rewritten copies.
     if not raw.startswith(_HEAD) or tail is None or not raw.isascii():
@@ -61,11 +63,11 @@ def _as_written(raw):
     start, end = len(_HEAD), tail.start()
     if hashlib.sha256(memoryview(raw)[start:end]).hexdigest().encode("ascii") != tail[1]:
         return None
-    return parse_json(raw, start, end)
+    return parse_json(raw, start, end), tail[2].decode("ascii")
 
 
 def _rewritten(raw):
-    """The data of a document a client parsed and wrote again, with other spacing or order."""
+    """(data, format) of a document a client wrote again, with other spacing or order."""
     if len(raw) > limits.MAX_REWRITTEN_EXPORT:
         raise _refusal()
     document = parse_json(raw)
@@ -75,4 +77,4 @@ def _rewritten(raw):
         raise _refusal()
     if hashlib.sha256(canonical(document["data"]).encode("ascii")).hexdigest() != document["digest"]:
         raise _refusal()
-    return document["data"]
+    return document["data"], document["format"]

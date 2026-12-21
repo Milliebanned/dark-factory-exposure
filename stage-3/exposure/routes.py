@@ -72,13 +72,13 @@ def dispatch(service, method, url, headers, raw):
         status, text = service.write(name, target, path, authorization, headers.get("Idempotency-Key"), raw)
         return status, text.encode("ascii")
 
+    query = dict(parse_qsl(query_text, keep_blank_values=True))
     if name == "get_deployment":
-        answer = service.get_deployment(authorization, target)
+        answer = service.get_deployment(authorization, target, query)
     elif name == "get_advisory":
         answer = service.get_advisory(authorization, target)
     elif name == "get_exposures":
-        query = dict(parse_qsl(query_text, keep_blank_values=True))
         answer = service.get_exposures(authorization, query)
     else:
-        answer = service.get_summary(authorization)
+        answer = service.get_summary(authorization, query)
     return 200, canonical(answer).encode("ascii")

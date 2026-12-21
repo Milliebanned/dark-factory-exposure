@@ -5,10 +5,34 @@ from .errors import invalid
 
 
 def release(body):
-    v.fields(body, ("package", "version", "day"), ("ecosystem",))
+    v.fields(body, ("package", "version", "day"), ("ecosystem", "requires"))
     v.package(body)
-    v.version(v.ecosystem(body), body["version"])
+    ecosystem = v.ecosystem(body)
+    v.version(ecosystem, body["version"])
     v.integer(body["day"])
+    if "requires" in body:
+        _requirements(ecosystem, body["package"], body["requires"])
+
+
+def _requirements(ecosystem, own, value):
+    """Up to ten other packages of the same ecosystem, each once, with a range of versions."""
+    named = {own}
+    for entry in v.items(value, 0, 10):
+        v.fields(entry, ("package", "range"))
+        name = v.package_name(entry["package"])
+        if name in named:
+            raise invalid("a requirement names another package, once")
+        named.add(name)
+        _range(ecosystem, entry["range"])
+
+
+def _range(ecosystem, value):
+    v.fields(value, ("introduced", "fixed"))
+    low, high = value["introduced"], value["fixed"]
+    low = None if low is None else v.version(ecosystem, low)
+    high = None if high is None else v.version(ecosystem, high)
+    if low is not None and high is not None and low >= high:
+        raise invalid("introduced must be older than fixed")
 
 
 def advisory(body):
@@ -17,12 +41,7 @@ def advisory(body):
     v.package(body)
     ecosystem = v.ecosystem(body)
     for entry in v.items(body["ranges"], 1, 10):
-        v.fields(entry, ("introduced", "fixed"))
-        low, high = entry["introduced"], entry["fixed"]
-        low = None if low is None else v.version(ecosystem, low)
-        high = None if high is None else v.version(ecosystem, high)
-        if low is not None and high is not None and low >= high:
-            raise invalid("introduced must be older than fixed")
+        _range(ecosystem, entry)
     v.integer(body["severity"], 0, 100)
     v.integer(body["likelihood"], 0, 1000)
     v.integer(body["day"])

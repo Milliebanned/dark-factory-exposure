@@ -25,8 +25,10 @@ def release(state, body, _target):
     text, day = body["version"], body["day"]
     if (name, version) in state.releases:
         raise conflict("already_released")
-    answer = {"release": {**packages.fields(name), "version": text, "day": day}}
-    return 201, answer, [("release", f"{name} {text}", {"day": day})]
+    requires = body.get("requires", [])
+    answer = {"release": {**packages.fields(name), "version": text, "day": day, "requires": requires}}
+    record = {"day": day, "requires": requires} if requires else {"day": day}
+    return 201, answer, [("release", f"{name} {text}", record)]
 
 
 def yank(state, body, _target):

@@ -10,7 +10,20 @@ import bisect
 from . import packages, versions
 
 # Load order: a record may refer to records of an earlier kind.
-KINDS = ("meta", "team", "token", "deployment", "freeze", "release", "yank", "advisory", "exposure", "plan")
+KINDS = (
+    "meta",
+    "team",
+    "token",
+    "deployment",
+    "freeze",
+    "release",
+    "yank",
+    "advisory",
+    "exposure",
+    "plan",
+    "name",
+    "history",
+)
 
 
 class Deployment:
@@ -25,6 +38,8 @@ class Deployment:
         self.freezes = set()  # (first day, last day)
         self.summary = None  # cached totals, see queries.summary
         self.listing = {}  # cached sorted advisory ids by ecosystem, see queries.exposures
+        self.via = None  # cached top-level packages, see topology.via
+        self.history = ([], [])  # (days, entries), see history
 
     def frozen(self, day):
         return any(first <= day <= last for first, last in self.freezes)
@@ -60,6 +75,7 @@ class Package:
     def __init__(self):
         self.releases = []  # sorted (version key, text as released)
         self.yanked = set()  # version keys
+        self.requires = {}  # version key -> [(required package, range spans)]
         self.advisories = {}  # advisory_id -> Advisory
         self.changed()
 
@@ -73,6 +89,10 @@ class Package:
 class State:
     def __init__(self):
         self.day = 0
+        self.floor = 0  # the earliest day the past can be read for
+        self.names = {}  # number -> (package, version text) or (advisory_id,), see history
+        self.numbers = {}
+        self.catalog = None  # cached release tables, see catalog
         self.teams = set()
         self.tokens = {}  # token digest -> {"role", "team_id", "active"}
         self.deployments = {}
@@ -93,7 +113,10 @@ class State:
             getattr(self, "_apply_" + kind)(key, value)
 
     def _apply_meta(self, key, value):
-        self.day = value
+        if key == "floor":
+            self.floor = value
+        else:
+            self.day = value
 
     def _apply_team(self, key, value):
         self.teams.add(key)
@@ -112,6 +135,7 @@ class State:
         deployment.packages = value["packages"]
         deployment.last_scan_day = value["last_scan_day"]
         deployment.summary = None
+        deployment.via = None
 
     def _apply_release(self, key, value):
         name, text = key.split(" ")
@@ -119,13 +143,21 @@ class State:
         self.releases[name, version] = text
         package = self.package(name)
         bisect.insort(package.releases, (version, text))
+        if value.get("requires"):
+            ecosystem = packages.split(name)[0]
+            package.requires[version] = [
+                (packages.identity(ecosystem, entry["package"]), versions.intervals(ecosystem, [entry["range"]]))
+                for entry in value["requires"]
+            ]
         package.changed()
+        self.catalog = None
 
     def _apply_yank(self, key, value):
         name, text = key.split(" ")
         package = self.package(name)
         package.yanked.add(versions.parse(packages.split(name)[0], text))
         package.changed()
+        self.catalog = None
 
     def _apply_freeze(self, key, value):
         deployment_id, first, last = key.split("/")
@@ -154,6 +186,24 @@ class State:
 
     def _apply_plan(self, key, value):
         self.planned_days.add(int(key))
+
+    def _apply_name(self, key, value):
+        number, value = int(key), tuple(value)
+        self.names[number] = value
+        self.numbers[value] = number
+
+    def _apply_history(self, key, value):
+        deployment_id, day = key.rsplit("/", 1)
+        day = int(day)
+        criticality, windows, last_scan_day, items, exposures = value
+        entry = (criticality, windows, last_scan_day, tuple(items), tuple(exposures))
+        days, entries = self.deployments[deployment_id].history
+        position = bisect.bisect_left(days, day)
+        if position < len(days) and days[position] == day:
+            entries[position] = entry
+        else:
+            days.insert(position, day)
+            entries.insert(position, entry)
 
 
 def deployment_record(deployment, **changes):
