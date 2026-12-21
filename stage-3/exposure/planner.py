@@ -18,7 +18,10 @@ The plan is built in three steps.
 2. While slots remain, every deployment is searched exactly for any allowed set that closes
    an exposure and fits what is left, whatever it opens, until none does (rule 4).
 3. Slots left after that move unexposed packages to the newest release with no known
-   advisory, and deployments ride a slot already bought at no cost.
+   advisory, but only packages some advisory has already covered; the rest stay on the
+   release they run, which is the starting policy's choice and keeps a quarter from losing
+   to a fresh advisory on the newest release. Deployments ride a slot already bought at
+   no cost.
 """
 
 import heapq
@@ -33,6 +36,7 @@ OVERDUE_SOON = 2.0
 WAIT_OFFSET = 30
 HISTORY_DISCOUNT = 0.3
 LONGEST_WAIT = 60
+AHEAD_HISTORY = 1  # a package moves ahead only after an advisory has covered some release of it
 
 CLOSING, AHEAD = 0, 1  # options that close something are all bought before any other
 
@@ -290,6 +294,8 @@ class _Plan:
 
     def _ahead_options(self, dep, name, info, current):
         if info.hit(current) or info.clean is None or info.clean <= current:
+            return []
+        if len(info.package.advisories) < AHEAD_HISTORY:
             return []
         if not dep.alone(name, info.clean):
             return []
