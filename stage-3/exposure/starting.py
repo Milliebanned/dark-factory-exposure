@@ -8,13 +8,12 @@ first broken requirement) and walk again; stop when none is left.
 
 The planner follows this exactly on small fleets, see planner.SMALL_FLEET.
 """
-from time import monotonic
-
 from .catalog import catalog_of, index_of
 from .packages import split
 from .risk import weight
 
-PATIENCE = 0.2  # seconds a plan may spend searching; longer and the planner takes over
+WORK = 100_000  # requirement checks one plan may make; more and the planner takes over
+LEFT = [0]  # of the plan being made, for tests that measure it
 
 
 class TooLong(Exception):
@@ -22,8 +21,9 @@ class TooLong(Exception):
 
 
 class Dep:
-    def __init__(self, cat, d):
+    def __init__(self, cat, d, work):
         self.cat = cat
+        self.work = work
         self.run = {n: index_of(cat, n, t) for n, t in d.packages.items()}
         self.memo = {}
 
@@ -39,6 +39,9 @@ class Dep:
         return [k for k in range(self.run[name] + 1, len(table.keys)) if table.offered >> k & 1]
 
     def broken(self, final, upgraded):
+        self.work[0] -= 1
+        if self.work[0] < 0:
+            raise TooLong()
         for w in self.run:
             for u, mask in self.req(w, final[w]):
                 if (w in upgraded or u in upgraded) and not (u in self.run and mask >> final[u] & 1):
@@ -46,14 +49,12 @@ class Dep:
         return None
 
 
-def search(dep, fixed, cost, closes, remaining, until, max_size=None):
+def search(dep, fixed, cost, closes, remaining, max_size=None):
     seen = set()
     run = dep.run
     limit = max_size if max_size is not None else len(run)
 
     def grow(new, spent):
-        if len(seen) % 64 == 0 and monotonic() > until:
-            raise TooLong()
         key = frozenset(new.items())
         if key in seen:
             return None
@@ -99,20 +100,21 @@ def search(dep, fixed, cost, closes, remaining, until, max_size=None):
     return None
 
 
-def smallest(dep, fixed, cost, closes, remaining, until):
-    if search(dep, fixed, cost, closes, remaining, until) is None:
+def smallest(dep, fixed, cost, closes, remaining):
+    if search(dep, fixed, cost, closes, remaining) is None:
         return None
     for size in range(1, len(dep.run) + 1):
-        found = search(dep, fixed, cost, closes, remaining, until, max_size=size)
+        found = search(dep, fixed, cost, closes, remaining, max_size=size)
         if found:
             return found
     return None
 
 
 def plan(state, day, slots):
-    until = monotonic() + PATIENCE
+    global LEFT
+    work = LEFT = [WORK]
     cat = catalog_of(state)
-    deps = {d.id: Dep(cat, d) for d in state.deployments.values()}
+    deps = {d.id: Dep(cat, d, work) for d in state.deployments.values()}
     found = {d.id: d for d in state.deployments.values()}
     ranked = []
     for i, d in found.items():
@@ -147,7 +149,8 @@ def plan(state, day, slots):
     while True:
         added = False
         for _w, i, a in ranked:
-            if monotonic() > until:
+            work[0] -= 1
+            if work[0] < 0:
                 raise TooLong()
             adv = state.advisories[a]
             p = adv.package
@@ -176,7 +179,7 @@ def plan(state, day, slots):
             dep = deps[i]
             table = cat.table(p)
             closes = lambda q, k, p=p, adv=adv, table=table: q == p and not adv.contains(table.keys[k])
-            ups = smallest(dep, taken, cost, closes, slots - used, until)
+            ups = smallest(dep, taken, cost, closes, slots - used)
             if ups:
                 take(i, ups)
                 added = True

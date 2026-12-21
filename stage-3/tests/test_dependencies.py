@@ -4,7 +4,7 @@ import random
 import unittest
 
 import judge
-from exposure import planner
+from exposure import planner, starting
 from support import Client, fleet
 
 PACKAGES = ("a", "b", "c", "d")
@@ -128,10 +128,13 @@ class Requirements(unittest.TestCase):
 
 class Plans(unittest.TestCase):
     def test_plans_obey_rules_three_and_four_on_small_random_deployments(self):
-        saved = planner.SMALL_FLEET
+        saved, work = planner.SMALL_FLEET, starting.WORK
         self.addCleanup(setattr, planner, "SMALL_FLEET", saved)
-        for gate in (0, saved):  # the planner itself, then the starting policy small fleets get
-            planner.SMALL_FLEET = gate
+        self.addCleanup(setattr, starting, "WORK", work)
+        # the planner itself, the starting policy small fleets get, and that policy run
+        # out of work, which hands the plan to the planner
+        for gate, allowed in ((0, work), (saved, work), (saved, 3)):
+            planner.SMALL_FLEET, starting.WORK = gate, allowed
             rng = random.Random(11)
             closed = 0
             for case in range(400):
@@ -140,7 +143,7 @@ class Plans(unittest.TestCase):
                 status, answer = client.post("/plans", "ops", {"day": 2, "slots": slots})
                 self.assertEqual(status, 201, answer)
                 plan = read_plan(world, answer)
-                self.assertIsNone(judge.check(world, plan, slots), f"gate {gate}, case {case}, slots {slots}, plan {plan}")
+                self.assertIsNone(judge.check(world, plan, slots), f"gate {gate} work {allowed}, case {case}, slots {slots}, plan {plan}")
                 closed += bool(plan)
             self.assertGreater(closed, 100)
 

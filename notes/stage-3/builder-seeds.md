@@ -57,3 +57,14 @@ packages n/2+10, advisories 3n, 90 days; "above" = loss over the starting policy
 - 59: 0 of 60, mean gain 50.4
 Earlier runs (other seeds): 60 deployments 0/36, 80 deployments 0/16, default size (200) 0 above in 18 reviewer quarters.
 Rule from the lead: any size with an above-baseline quarter gets the starting policy; so SMALL_FLEET = 59.
+
+## The fallback counts work, not seconds (after the 0f85587 block)
+
+Block: staggered 59 deployments seed 11000 ended 0.2% above the starting policy because the 0.2 s time bound
+fired (the policy needs 0.2-0.26 s on some days at 59 deployments) and the planner took over; a scratch copy with a
+longer bound tied. A time bound makes the result depend on how busy the machine is.
+Change: `starting.WORK = 100_000` requirement checks per plan, counted (deterministic); beyond it the planner takes over.
+Measured peak per plan, 6 seeds each (11010-11015; 11000-11002 for the first): staggered 59 deployments 50448, shared 59
+40842, standard 59 10951, staggered 50 7985, standard 40 2957, shared 20 1789; no plan came near 100000.
+Time of a plan at the bound: heavy 59-deployment, 30-package, linked stress fleet worst 0.55 s (was 0.33 s with the time bound).
+Product == starting policy on staggered 59 deployments seeds 11000-11005.
