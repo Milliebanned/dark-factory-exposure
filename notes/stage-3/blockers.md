@@ -5,3 +5,8 @@
 - Cause: not confirmed by any error text seen by lead. All three silent seats run on one Claude account, and the stop is the same shape as the 11:09 to 15:02 stop, so a usage limit is the likely cause. The clock seat's watch also ended (it runs for a bounded time).
 - Recovery: woken by the owner's "continue" at 05:38 UTC. Lead recorded this, resent the unanswered Stage 3 handoff to builder in full, and asked for the uncommitted work to be committed at once.
 - Time left to the 2026-12-21 17:00 UTC submission deadline at wake-up: 11 h 20 min. Plan: Stage 3 candidate 07:45, verdict 09:15; Stage 4 candidate 12:15, verdict 13:45; paperwork drafted meanwhile by lead.
+
+## Review rounds (stage 3)
+- Candidate 1: 1045332 - PASS (324f919), later amended by the reviewer to BLOCK on small fleets (05829cb). Counted as rejection 1.
+- Candidate 2: 4f6ca48 - BLOCK (verdict-4f6ca48.md): 11 of 98 small-fleet quarters above the starting policy (worst +36%). Rejection 2 of 5. Routed to builder unchanged at 09:12 UTC; fix due 10:45 UTC.
+- Time box (lead): if no candidate has a PASS by 12:30 UTC, the lead decides whether the remaining small-fleet seeds are a recorded known limit so that stage 4 can start before the 17:00 UTC deadline.
