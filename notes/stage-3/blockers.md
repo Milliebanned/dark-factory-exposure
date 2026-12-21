@@ -1,0 +1,7 @@
+# Blockers
+
+## Capacity stop, 2026-12-20 about 16:38 UTC to 2026-12-21 05:38 UTC (work item: Stage 3 build, task #8)
+- Last builder file edit 16:38 UTC (11 files modified or new in stage-3/, uncommitted); last Claude-seat activity about 17:02 UTC; last modeler activity 17:08 UTC. Last commits: reviewer f2c43ee 16:38, modeler 7524f9a 16:46.
+- Cause: not confirmed by any error text seen by lead. All three silent seats run on one Claude account, and the stop is the same shape as the 11:09 to 15:02 stop, so a usage limit is the likely cause. The clock seat's watch also ended (it runs for a bounded time).
+- Recovery: woken by the owner's "continue" at 05:38 UTC. Lead recorded this, resent the unanswered Stage 3 handoff to builder in full, and asked for the uncommitted work to be committed at once.
+- Time left to the 2026-12-21 17:00 UTC submission deadline at wake-up: 11 h 20 min. Plan: Stage 3 candidate 07:45, verdict 09:15; Stage 4 candidate 12:15, verdict 13:45; paperwork drafted meanwhile by lead.
