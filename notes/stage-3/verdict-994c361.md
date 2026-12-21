@@ -56,3 +56,6 @@ Audit clean on every quarter; slowest answer in any quarter 0.262 s.
 - The first full-volume run on this commit showed exports of 1.575 s and 1.391 s (2 failures in `maxload3`) while another process on the host held a core at 98%; the load averages were 5-6. Rerun immediately on the same image: 0.805 s and 0.921 s, 0 failures; the 4f6ca48 image as control under the same load: 0.791 s and 0.846 s. I treat the first run as host noise and have not counted it as a pass or a fail of the product; the margin note N4 stands.
 - A mistake in my plant script (a broken replacement of a print statement) stopped the first plant run; fixed, rerun.
 - The 60 extra mid quarters were started in one command that hit the tool's 10-minute limit; the quarters finished and were read afterwards.
+
+## Correction (added with the 0f85587 verdict)
+The claim above that "140 quarters of 31–59 deployments (dep31/35/40/50/59 + 60 extra at 40–45) all below baseline" is INVALID. A bug in my quarter driver made every `dep<N>` quarter run as the 60-deployment/40-day "short" quarter, so no quarter of 31–59 deployments was run on 994c361 by me. What stands from this file: the 98 small-fleet quarters (spec `small`, 20 deployments, all ties), the 18 default/short/largest quarters, and the suites. The 31–59 range was measured for the first time on 0f85587; see `verdict-0f85587.md`.
