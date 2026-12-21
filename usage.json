@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/Apple/startfield/band-work",
+  "sessions": 3,
+  "models": {
+    "claude-sonnet-5-5": {
+      "input": 2256,
+      "cache_write": 5461785,
+      "cache_read": 173954153,
+      "output": 1161050,
+      "first": "2026-12-20T10:10:40.475Z",
+      "last": "2026-12-21T16:26:46.903Z",
+      "sessions": 3
+    }
+  }
+}
