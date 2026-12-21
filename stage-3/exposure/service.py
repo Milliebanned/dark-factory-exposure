@@ -10,6 +10,8 @@ from .state import State
 from .storage import Store, canonical
 from .tokens import digest
 
+PAST_DAYS = 400  # past-day summaries kept between writes
+
 
 class Service:
     def __init__(self, database):
@@ -20,6 +22,7 @@ class Service:
         self.exporting = threading.Lock()
         self.version = 0  # counts committed changes
         self.exported = None  # (version, document)
+        self.past = (-1, {})  # (version, {day: summary}) of past-day summaries
         self._reload()
 
     def _reload(self):
@@ -101,7 +104,17 @@ class Service:
     def get_summary(self, authorization, query):
         with self.lock:
             self.authenticate(authorization, ("ops",))
-            return queries.summary(self.state, self._as_of(query))
+            as_of = self._as_of(query)
+            if as_of is None:
+                return queries.summary(self.state)
+            version, days = self.past
+            if version != self.version:
+                version, days = self.past = self.version, {}
+            if as_of not in days:
+                if len(days) >= PAST_DAYS:
+                    days.clear()
+                days[as_of] = queries.summary(self.state, as_of)
+            return dict(days[as_of])
 
     def _require_advisory(self, advisory_id):
         if advisory_id not in self.state.advisories:
@@ -197,6 +210,7 @@ class Service:
     def _changed(self):
         self.version += 1
         self.exported = None
+        self.past = (-1, {})
 
     def export(self):
         with self.exporting:
