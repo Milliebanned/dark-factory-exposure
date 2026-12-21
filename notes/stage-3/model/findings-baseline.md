@@ -23,3 +23,12 @@ candidate is above baseline on all four, so the reviewer's O3 finding on these s
 
 Evidence: `checks/modeler-s3-baseline/losses.jsonl`, script
 `checks/modeler-s3-baseline/baseline.py`.
+
+## Independent baseline for the 0f85587 finding
+
+Quarter reported in `notes/stage-3/verdict-0f85587.md` (builder-style, staggered,
+59 deployments, 3 teams, 39 packages, 177 advisories, seed 11000), same in-process
+procedure at `nice -n 19`: modeler baseline loss **5984401**, matching the reviewer's
+baseline to the digit. The candidate `0f85587` loss 5995571 is therefore +0.19% above
+baseline and the O3 block stands on the modeler's independent number too.
+Evidence: `checks/modeler-s3-baseline/staggered-11000-b59.jsonl`.
