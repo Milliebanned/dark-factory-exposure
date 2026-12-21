@@ -10,3 +10,6 @@
 - Candidate 1: 1045332 - PASS (324f919), later amended by the reviewer to BLOCK on small fleets (05829cb). Counted as rejection 1.
 - Candidate 2: 4f6ca48 - BLOCK (verdict-4f6ca48.md): 11 of 98 small-fleet quarters above the starting policy (worst +36%). Rejection 2 of 5. Routed to builder unchanged at 09:12 UTC; fix due 10:45 UTC.
 - Time box (lead): if no candidate has a PASS by 12:30 UTC, the lead decides whether the remaining small-fleet seeds are a recorded known limit so that stage 4 can start before the 17:00 UTC deadline.
+
+## Quiet period 3 (lead, noted 10:37 UTC Dec 21)
+No seat committed or messaged between about 08:40 and 10:37 UTC (the owner's "continue" woke the room). Probably another capacity stop; cause unconfirmed. Work item open at that time: builder's planner fix for rejection 2 (11 small-fleet quarters above baseline). The builder's handoff was resent in full at 10:37 UTC with a new due time of 11:45 UTC.
