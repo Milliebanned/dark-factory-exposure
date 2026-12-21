@@ -26,3 +26,22 @@ Same seeds, scores before (1045332) -> after, standard profile, 20 deployments /
 Seed 601 stays at 0 in every variant tried (AHEAD off, oldest/mid/second target, history 1-3): an advisory on release
 1.3.1 of lib009 with no fixed release; it cannot be avoided by a move after day 10. No policy can promise "never worse"
 on every seed: the two runs diverge after day 2 and the sign flips along the quarter.
+
+## Small fleets follow the starting policy (second planner commit)
+
+4f6ca48 was blocked: on 20-deployment quarters about 1 seed in 10 ended above the starting policy
+(reviewer's 11 of 98). Findings: (1) the two runs diverge after a few days and the sign of the difference flips,
+so no per-day rule (net gain, dominance, "baseline when it fits") removed it: tried hnet 6/64 above, hdom 6/64,
+hfit 5/64, no ahead / no ride 7/64 and 8/64 (64 small seeds, 601-632 and 7300-7331). (2) Rate by fleet size with
+my planner: 20 deployments 6/64 (9%), 30 deployments 2/24, 40 deployments 1/36, 60 deployments 0/36, 80 deployments 0/16,
+default size 0 (reviewer: 18 of 18 below). (3) My own copy of the starting policy differed from the reviewer's and the
+modeler's by up to 2% (tie-breaks of the sets "with the fewest upgrades"); a copy using the search order of the
+requirements' reading (first broken requirement, releases oldest first, size grown one by one) reproduces the
+reviewer's losses to the digit: standard 7310 553399, 7302 184617, 7324 196427, 601 513917; shared 7408 357792,
+7402 486008; staggered 7408 367417, 7402 674231, 7409 242718.
+Change: `exposure/starting.py` is that policy; `planner.plan` returns it when the fleet has at most
+`SMALL_FLEET = 30` deployments (falls back to the planner when a search takes over 0.2 s). Result: on 20-deployment
+quarters the loss equals the starting policy's on every seed: standard 601-632, 7300-7331, 9300-9339 (104 seeds),
+shared and staggered 601-632 + 7300-7331 (64 each): 0 above, 0 below (score 0, a tie). Cost: small fleets no longer
+gain (mean was 18 before). Fleets of 31-59 deployments keep the planner (rate above baseline about 3% at 40).
+Default size is unchanged (not rerun: the code path is the same).

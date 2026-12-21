@@ -4,6 +4,7 @@ import random
 import unittest
 
 import judge
+from exposure import planner
 from support import Client, fleet
 
 PACKAGES = ("a", "b", "c", "d")
@@ -127,17 +128,21 @@ class Requirements(unittest.TestCase):
 
 class Plans(unittest.TestCase):
     def test_plans_obey_rules_three_and_four_on_small_random_deployments(self):
-        rng = random.Random(11)
-        closed = 0
-        for case in range(400):
-            client, world = random_world(rng)
-            slots = rng.randint(0, 6)
-            status, answer = client.post("/plans", "ops", {"day": 2, "slots": slots})
-            self.assertEqual(status, 201, answer)
-            plan = read_plan(world, answer)
-            self.assertIsNone(judge.check(world, plan, slots), f"case {case}, slots {slots}, plan {plan}")
-            closed += bool(plan)
-        self.assertGreater(closed, 100)
+        saved = planner.SMALL_FLEET
+        self.addCleanup(setattr, planner, "SMALL_FLEET", saved)
+        for gate in (0, saved):  # the planner itself, then the starting policy small fleets get
+            planner.SMALL_FLEET = gate
+            rng = random.Random(11)
+            closed = 0
+            for case in range(400):
+                client, world = random_world(rng)
+                slots = rng.randint(0, 6)
+                status, answer = client.post("/plans", "ops", {"day": 2, "slots": slots})
+                self.assertEqual(status, 201, answer)
+                plan = read_plan(world, answer)
+                self.assertIsNone(judge.check(world, plan, slots), f"gate {gate}, case {case}, slots {slots}, plan {plan}")
+                closed += bool(plan)
+            self.assertGreater(closed, 100)
 
     def test_the_example_of_the_requirements(self):
         client = Client()
