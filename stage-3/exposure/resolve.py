@@ -57,6 +57,20 @@ class Resolver:
                 return False
         return True
 
+    def allowed(self, planned, extra):
+        """Whether the planned upgrades and these together meet every requirement."""
+        chosen = {**planned, **extra}
+        for name, index in chosen.items():
+            for needed, mask in self.catalog.needs(name, index).items():
+                running = chosen.get(needed, self.now.get(needed))
+                if running is None or not mask >> running & 1:
+                    return False
+            for requirer in self.requirers.get(name, ()):
+                need = self.catalog.needs(requirer, chosen.get(requirer, self.now[requirer])).get(name)
+                if need is not None and not need >> index & 1:
+                    return False
+        return True
+
     def together(self, planned, name, targets, bought, budget, order):
         """Upgrades {package: index} to add, moving `name` to one of `targets`, or None.
 

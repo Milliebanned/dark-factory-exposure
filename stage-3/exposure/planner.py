@@ -1,202 +1,389 @@
 """Chooses the day's upgrades.
 
-The rules fix what a plan may contain and that no slot may stay empty while an upgrade
+The rules fix what a plan may contain: per deployment a set of upgrades that go together
+(see resolve), at most `slots` slots in all, and no slot left empty while some allowed set
 would still close an exposure. Upgrades of one `wren`, `heron` or `crane` package to one
-version share a slot, so the unit that is ranked and bought is:
+version share a slot; an upgrade of a `plain` package takes its own.
 
-* for `plain`, one upgrade of one deployment;
-* elsewhere, one (package, version) together with every deployment it helps.
+The plan is built in three steps.
 
-Units are bought highest first by the risk they remove:
-
-* the target of an upgrade is the newer release carrying the least known risk, the newest
-  on a tie, since later releases are the least likely to be caught by advisories yet to
-  come;
-* an advisory that may still be flagged exploited counts for more than its severity;
-* an exposure that is overdue, or will be before the deployment can next be upgraded,
-  counts for more;
-* a deployment that waits longer for that next chance goes a little earlier;
-* a fix in a package that collects many advisories tends not to last, so it counts for a
-  little less.
-
-Slots left over once nothing more can be closed move unexposed packages to the newest
-release with no known advisory, and deployments ride a bought slot at no cost.
+1. Options are bought, best first, by the risk they remove for each slot they cost. An
+   option is one upgrade, or the smallest set of upgrades that makes one allowed. The target
+   of an upgrade is the newer release carrying the least known risk, the newest on a tie.
+   An advisory that may still be flagged exploited counts for more than its severity; an
+   exposure that is overdue, or will be before the deployment can next be upgraded, counts
+   for more; a deployment that waits longer for its next chance goes a little earlier; a fix
+   in a package that collects many advisories tends not to last, so it counts for a little
+   less.
+2. While slots remain, every deployment is searched exactly for any allowed set that closes
+   an exposure and fits what is left, whatever it opens, until none does (rule 4).
+3. Slots left after that move unexposed packages to the newest release with no known
+   advisory, and deployments ride a slot already bought at no cost.
 """
 
 import heapq
-from bisect import bisect_right
-from collections import Counter
+from itertools import count
 
+from .catalog import bits, catalog_of, index_of
 from .packages import split
-from .versions import parse
+from .resolve import Resolver
 
 LIKELIHOOD_BOOST = 1.0  # how much a likelihood of 1000 adds to a not yet exploited advisory
 OVERDUE_SOON = 2.0
 WAIT_OFFSET = 30
 HISTORY_DISCOUNT = 0.3
-MAX_TARGETS = 8  # versions weighed at once for one package
 LONGEST_WAIT = 60
 
-CLOSING, AHEAD = 0, 1  # units that close something are all bought before any other
+CLOSING, AHEAD = 0, 1  # options that close something are all bought before any other
 
 
 def plan(state, day, slots):
     if slots == 0:
         return []
-    due = [
-        d
-        for d in map(state.deployments.get, state.deployment_ids)
-        if day % 7 in d.windows and not d.frozen(day)
-    ]
-    units, groups = [], {}
-    for deployment in due:
-        wait = _wait(deployment, day)
-        for name, running in deployment.packages.items():
-            package = state.packages[name]
-            ecosystem = split(name)[0]
-            member = _Member(deployment, package, parse(ecosystem, running), wait, day)
-            if ecosystem != "plain":
-                groups.setdefault(name, {})[deployment.id] = member
-                continue
-            unit = _single(member, name)
-            if unit is not None:
-                units.append(unit)
-    for name, members in groups.items():
-        _offer(units, state.packages[name], name, members)
-
-    heapq.heapify(units)
-    chosen, bought = [], []
-    while units and slots:
-        _tier, _value_, name, deployment_id, text, takers = heapq.heappop(units)
-        slots -= 1
-        if takers is None:
-            chosen.append((deployment_id, name, text))
-            continue
-        members = groups[name]
-        for taker in takers:
-            del members[taker]
-            chosen.append((taker, name, text))
-        bought.append((name, text))
-        found = []
-        _offer(found, state.packages[name], name, members)
-        for unit in found:
-            heapq.heappush(units, unit)
-
-    for name, text in bought:  # riding a slot already bought costs nothing
-        members = groups[name]
-        target = parse(split(name)[0], text)
-        for deployment_id, member in list(members.items()):
-            if member.current >= target:
-                continue
-            gain = member.gain(target)
-            if (gain is not None and gain > 0) or (member.best() is None and member.safe(target)):
-                chosen.append((deployment_id, name, text))
-                del members[deployment_id]
-
-    listed = []
-    for deployment_id, name, text in chosen:
-        ecosystem, plain_name = split(name)
-        listed.append(
-            {"deployment_id": deployment_id, "ecosystem": ecosystem, "package": plain_name, "version": text}
-        )
-    return listed
+    return _Plan(state, day, slots).run()
 
 
-def _single(member, name):
-    """The unit for one `plain` upgrade, if there is one worth ranking."""
-    deployment = member.deployment
-    target = member.best()
-    if target is not None:
-        key, text = target
-        return CLOSING, -member.gain(key), name, deployment.id, text, None
-    clean = member.clean()
-    if clean is not None:
-        return AHEAD, -member.stake(), name, deployment.id, clean[1], None
-    return None
+class _Info:
+    """What the planner needs to know about one package, once per plan."""
+
+    def __init__(self, plan, name):
+        self.package = plan.state.packages[name]
+        self.table = plan.catalog.table(name)
+        self.plain = split(name)[0] == "plain"
+        self.spans = {}  # advisory id -> mask of the releases it covers
+        self.hits = {}  # release index -> advisories covering it
+        self.risks = {}
+        self.closing = {}
+        self.moves = {}
+        self.clean = None  # the newest release no advisory covers, as an index
+        for index in range(len(self.table.keys) - 1, -1, -1):
+            if self.table.offered >> index & 1 and not self.hit(index):
+                self.clean = index
+                break
+        self.discount = max(1, len(self.package.advisories)) ** HISTORY_DISCOUNT
+
+    def hit(self, index):
+        found = self.hits.get(index)
+        if found is None:
+            key = self.table.keys[index]
+            found = self.hits[index] = tuple(a for a in self.package.advisories.values() if a.contains(key))
+        return found
+
+    def rank(self, index):
+        """Smaller is better: known risk, then the newest."""
+        risk = self.risks.get(index)
+        if risk is None:
+            risk = self.risks[index] = round(sum(_value(a) for a in self.hit(index)), 6)
+        return risk, -index
+
+    def closing_from(self, current):
+        """The offered newer releases that close something for a deployment running `current`."""
+        found = self.closing.get(current)
+        if found is None:
+            inside = -1
+            for advisory in self.hit(current):
+                if advisory.id not in self.spans:
+                    self.spans[advisory.id] = self.table.within(advisory.bounds)
+                inside &= self.spans[advisory.id]
+            found = self.closing[current] = (
+                0 if not self.hit(current) else self.table.offered & ~((2 << current) - 1) & ~inside
+            )
+        return found
+
+    def ranked(self, current):
+        found = self.moves.get(current)
+        if found is None:
+            found = self.moves[current] = sorted(bits(self.closing_from(current)), key=self.rank)
+        return found
+
+    def move(self, current, target):
+        """(advisories closed, advisories opened) by going from one release to another."""
+        before, after = self.hit(current), self.hit(target)
+        return [a for a in before if a not in after], [a for a in after if a not in before]
 
 
-def _offer(units, package, name, members):
-    """Add the best unit these remaining deployments of one package can share, if any."""
-    wanted = Counter(member.best() for member in members.values())
-    wanted.update(member.clean() for member in members.values() if member.best() is None)
-    del wanted[None]
-    if not wanted:
-        return
-    offers = []
-    for (target, text), _count in wanted.most_common(MAX_TARGETS):
-        offers.append((*_unit_for(members, target), text))
-    tier, value, takers, text = min(offers, key=lambda offer: (offer[0], offer[1], offer[3]))
-    if takers:
-        units.append((tier, value, name, "", text, takers))
+class _Dep:
+    """One deployment's part in a plan."""
 
+    def __init__(self, plan, deployment):
+        self.plan = plan
+        self.found = deployment
+        self.id = deployment.id
+        catalog = plan.catalog
+        self.running = {name: index_of(catalog, name, text) for name, text in deployment.packages.items()}
+        self.planned = {}
+        self.wait = _wait(deployment, plan.day)
+        self.resolver = None
+        self.stamp = {}
 
-def _unit_for(members, target):
-    """(tier, negated value, deployments) for moving every deployment it helps to target."""
-    closing, losing, ahead = {}, {}, {}
-    for deployment_id, member in members.items():
-        if member.current >= target:
-            continue
-        gain = member.gain(target)
-        if gain is None:
-            if member.best() is None and member.safe(target):
-                ahead[deployment_id] = member.stake()
-        elif gain > 0:
-            closing[deployment_id] = gain
-        else:
-            losing[deployment_id] = gain
-    if closing or losing:
-        taken = closing or losing
-        return CLOSING, -sum(taken.values()), [*taken, *ahead]
-    return AHEAD, -sum(ahead.values()), list(ahead)
+    def resolve(self):
+        if self.resolver is None:
+            self.resolver = Resolver(self.plan.catalog, self.running)
+        return self.resolver
 
+    def alone(self, name, index):
+        if not self.plan.linked:
+            return True
+        return self.resolve().alone(self.planned, name, index)
 
-class _Member:
-    """One deployment's copy of one package, as this plan sees it."""
+    def neighbours(self, name):
+        return self.resolve().neighbours(name) if self.plan.linked else ()
 
-    def __init__(self, deployment, package, current, wait, day):
-        self.deployment = deployment
-        self.package = package
-        self.current = current
-        self.wait = wait
-        self.day = day
-        self.gains = {}
+    def bundle(self, name, targets, budget):
+        """Upgrades {package: index} that make a move of `name` to one of `targets` allowed."""
+        if not self.plan.linked:
+            return {name: bits_first(targets)}
+        order = lambda other, index: self.plan.info(other).rank(index)  # noqa: E731
+        return self.resolve().together(self.planned, name, targets, self.plan.bought, budget, order)
 
-    def best(self):
-        """(key, text) of the release to move to in order to close something, or None."""
-        if self.current not in self.package.targets:
-            self.package.targets[self.current] = _find_target(self.package, self.current)
-        return self.package.targets[self.current]
-
-    def clean(self):
-        """(key, text) of the newest release with no known advisory, if newer than this."""
-        newest = _ranking(self.package)[2]
-        return newest if newest is not None and newest[0] > self.current else None
-
-    def safe(self, target):
-        """Whether moving to target opens nothing."""
-        return not _move(self.package, self.current, target)[1]
-
-    def stake(self):
-        """How much is at risk from advisories yet to come."""
-        history = 1.0 + sum(_value(a) for a in self.package.advisories.values())
-        return self.deployment.criticality * history
-
-    def gain(self, target):
-        """The ranking value of closing something by moving to target; None closes nothing."""
-        if target not in self.gains:
-            self.gains[target] = self._gain(target)
-        return self.gains[target]
-
-    def _gain(self, target):
-        closed, opened = _move(self.package, self.current, target)
-        if not closed:
-            return None
+    def gain(self, name, current, target):
+        """The ranking value of moving one package; negative when it opens more than it closes."""
+        info = self.plan.info(name)
+        closed, opened = info.move(current, target)
         gain = -sum(_value(a) for a in opened)
         for advisory in closed:
-            gain += _value(advisory) * _urgency(self.deployment.exposures[advisory.id][1], self.day, self.wait)
+            gain += _value(advisory) * _urgency(self.found.exposures[advisory.id][1], self.plan.day, self.wait)
         if gain > 0:
-            gain /= len(self.package.advisories) ** HISTORY_DISCOUNT
-        return self.deployment.criticality * gain * (WAIT_OFFSET + self.wait)
+            gain /= info.discount
+        return self.found.criticality * gain * (WAIT_OFFSET + self.wait)
+
+    def stake(self, name):
+        """How much is at risk from advisories yet to come."""
+        history = 1.0 + sum(_value(a) for a in self.plan.info(name).package.advisories.values())
+        return self.found.criticality * history
+
+
+def bits_first(mask):
+    return next(bits(mask))
+
+
+class _Plan:
+    def __init__(self, state, day, slots):
+        self.state, self.day, self.remaining = state, day, slots
+        self.catalog = catalog_of(state)
+        self.linked = any(package.requires for package in state.packages.values())
+        self.infos = {}
+        self.bought = set()  # (package, index) of the shared slots taken
+        self.deps = [
+            _Dep(self, d)
+            for d in map(state.deployments.get, state.deployment_ids)
+            if day % 7 in d.windows and not d.frozen(day)
+        ]
+        self.ticket = count()
+        self.groups = {}  # (package, index) -> {deployment id: gain} of single upgrades sharing a slot
+        self.in_groups = {}  # package -> its keys in groups
+        self.heap = []
+
+    def info(self, name):
+        found = self.infos.get(name)
+        if found is None:
+            found = self.infos[name] = _Info(self, name)
+        return found
+
+    # -- steps ------------------------------------------------------------
+
+    def run(self):
+        self._buy(CLOSING)
+        self._exhaust()
+        self._buy(AHEAD)
+        self._ride()
+        listed = []
+        for dep in self.deps:
+            for name, index in dep.planned.items():
+                ecosystem, plain_name = split(name)
+                text = self.catalog.table(name).texts[index]
+                listed.append({"deployment_id": dep.id, "ecosystem": ecosystem, "package": plain_name, "version": text})
+        return listed
+
+    def _buy(self, tier):
+        """Buy options of one tier, best first, until the slots or the options run out."""
+        self.heap, self.groups, self.in_groups = [], {}, {}
+        by_id = {dep.id: dep for dep in self.deps}
+        for dep in self.deps:
+            for name in dep.running:
+                self._offer(tier, dep, name)
+        for key in list(self.groups):
+            self._push_group(tier, key)
+        while self.heap and self.remaining > 0:
+            _tier, _score, _ticket, kind, payload, stamp = heapq.heappop(self.heap)
+            if kind == "group":
+                key = payload
+                members = self.groups.get(key)
+                if members is None or stamp != self._sum(members):
+                    continue
+                if self._price(*key) > self.remaining:
+                    continue
+                for dep_id in list(members):
+                    self._take(tier, by_id[dep_id], {key[0]: key[1]})
+                self.groups.pop(key, None)
+                continue
+            dep, name, upgrades = payload
+            if dep.stamp.get(name) != stamp or any(other in dep.planned for other in upgrades):
+                continue
+            if self.linked and not dep.resolve().allowed(dep.planned, upgrades):
+                continue
+            if self._cost(upgrades) > self.remaining:
+                continue
+            self._take(tier, dep, upgrades)
+
+    def _sum(self, members):
+        return round(sum(members.values()), 6)
+
+    def _offer(self, tier, dep, name):
+        """Put the options of one deployment's package into the heap or its group."""
+        dep.stamp[name] = next(self.ticket)
+        if name in dep.planned:
+            return
+        current = dep.running[name]
+        info = self.info(name)
+        if tier == CLOSING:
+            options = self._closing_options(dep, name, info, current)
+        else:
+            options = self._ahead_options(dep, name, info, current)
+        for upgrades in options:
+            value = sum(dep.gain(other, dep.running[other], index) for other, index in upgrades.items())
+            if tier == AHEAD:
+                value = dep.stake(name)
+            cost = self._cost(upgrades)
+            if len(upgrades) == 1 and not info.plain and not self.linked_with(dep, name):
+                key = name, upgrades[name]
+                self.groups.setdefault(key, {})[dep.id] = value
+                self.in_groups.setdefault(name, set()).add(key)
+                continue
+            if cost == 0:
+                score = float("-inf")
+            else:
+                score = -value / cost
+            heapq.heappush(self.heap, (tier, score, next(self.ticket), "one", (dep, name, upgrades), dep.stamp[name]))
+
+    def linked_with(self, dep, name):
+        """Whether this package's upgrades can be tied to others on its deployment."""
+        return self.linked and bool(dep.neighbours(name))
+
+    def _push_group(self, tier, key):
+        members = self.groups[key]
+        total = self._sum(members)
+        cost = self._price(*key)
+        score = float("-inf") if cost == 0 else -total / cost
+        heapq.heappush(self.heap, (tier, score, next(self.ticket), "group", key, total))
+
+    def _closing_options(self, dep, name, info, current):
+        ranked = info.ranked(current)
+        if not ranked:
+            return []
+        options = []
+        single = next((index for index in ranked if dep.alone(name, index)), None)
+        if single is not None:
+            options.append({name: single})
+        best = info.rank(ranked[0])[0]
+        if single is None or info.rank(single)[0] > best:
+            top = sum(1 << index for index in ranked if info.rank(index)[0] == best)
+            for targets in (top, info.closing_from(current)):
+                found = dep.bundle(name, targets, self.remaining)
+                if found:
+                    if found not in options:
+                        options.append(found)
+                    break
+        return options
+
+    def _ahead_options(self, dep, name, info, current):
+        if info.hit(current) or info.clean is None or info.clean <= current:
+            return []
+        if not dep.alone(name, info.clean):
+            return []
+        return [{name: info.clean}]
+
+    def _price(self, name, index):
+        if not self.info(name).plain and (name, index) in self.bought:
+            return 0
+        return 1
+
+    def _cost(self, upgrades):
+        return sum(self._price(name, index) for name, index in upgrades.items())
+
+    def _take(self, tier, dep, upgrades):
+        """Add upgrades to the plan and offer again what they may have changed."""
+        self.remaining -= self._cost(upgrades)
+        touched = set()
+        for name, index in upgrades.items():
+            if not self.info(name).plain:
+                self.bought.add((name, index))
+            dep.planned[name] = index
+            dep.stamp[name] = next(self.ticket)
+            self._leave(dep, name)
+            touched.update(dep.neighbours(name))
+        changed = set(upgrades)
+        for name in touched:
+            if name not in dep.planned:
+                self._leave(dep, name)
+                self._offer(tier, dep, name)
+                changed.add(name)
+        for name in changed:
+            for key in list(self.in_groups.get(name, ())):
+                if key in self.groups:
+                    self._push_group(tier, key)
+
+    def _leave(self, dep, name):
+        """Take a deployment out of the shared-slot groups of one package."""
+        for key in list(self.in_groups.get(name, ())):
+            members = self.groups.get(key)
+            if members is not None:
+                members.pop(dep.id, None)
+                if not members:
+                    del self.groups[key]
+                    self.in_groups[name].discard(key)
+
+    def _exhaust(self):
+        """Rule 4: while slots remain, add any allowed set that closes an exposure."""
+        changed = True
+        while changed and self.remaining > 0:
+            changed = False
+            for dep in self.deps:
+                for name in dep.running:
+                    if self.remaining <= 0:
+                        return
+                    if name in dep.planned:
+                        continue
+                    found = self._any_set(dep, name)
+                    if found:
+                        self._apply(dep, found)
+                        changed = True
+
+    def _any_set(self, dep, name):
+        info = self.info(name)
+        current = dep.running[name]
+        closing = info.closing_from(current)
+        if not closing:
+            return None
+        singles = [index for index in info.ranked(current) if dep.alone(name, index)]
+        if singles:
+            index = min(singles, key=lambda i: (self._price(name, i), info.rank(i)))
+            if self._price(name, index) <= self.remaining:
+                return {name: index}
+            return None
+        return dep.bundle(name, closing, self.remaining)
+
+    def _apply(self, dep, upgrades):
+        self.remaining -= self._cost(upgrades)
+        for name, index in upgrades.items():
+            if not self.info(name).plain:
+                self.bought.add((name, index))
+            dep.planned[name] = index
+
+    def _ride(self):
+        """Deployments take a shared slot that is already bought, at no cost."""
+        for name, index in sorted(self.bought):
+            for dep in self.deps:
+                current = dep.running.get(name)
+                if current is None or name in dep.planned or current >= index:
+                    continue
+                if not (self.catalog.table(name).offered >> index & 1) or not dep.alone(name, index):
+                    continue
+                info = self.info(name)
+                closed, opened = info.move(current, index)
+                gain = dep.gain(name, current, index) if closed else None
+                if (gain is not None and gain > 0) or (not info.hit(current) and not opened):
+                    dep.planned[name] = index
 
 
 def _value(advisory):
@@ -219,96 +406,3 @@ def _wait(deployment, day):
         if later % 7 in deployment.windows and not deployment.frozen(later):
             return later - day
     return LONGEST_WAIT
-
-
-def _hits(package, version):
-    """The advisories whose ranges contain this version."""
-    found = package.hits.get(version)
-    if found is None:
-        found = package.hits[version] = [a for a in package.advisories.values() if a.contains(version)]
-    return found
-
-
-def _move(package, current, target):
-    """(advisories closed, advisories opened) by going from one version to another."""
-    before, after = _hits(package, current), _hits(package, target)
-    return [a for a in before if a not in after], [a for a in after if a not in before]
-
-
-def _find_target(package, version):
-    current = _hits(package, version)
-    keys, spans, _clean, order, texts = _ranking(package)
-    newer = bisect_right(keys, version)
-    if not current or newer == len(keys):
-        return None
-    # A release closes something unless it lies inside every current advisory.
-    stuck = spans[current[0].id]
-    for advisory in current[1:]:
-        stuck = _overlap(stuck, spans[advisory.id])
-    for index in order:
-        if index < newer or any(start <= index < end for start, end in stuck):
-            continue
-        return keys[index], texts[index]
-    return None
-
-
-def _ranking(package):
-    """Over the releases that are not yanked: their keys, each advisory's slices of them,
-    the newest one with no known advisory, positions from best to worst, and their texts."""
-    if package.ranking is None:
-        available = [(key, text) for key, text in package.releases if key not in package.yanked]
-        keys = [key for key, _text in available]
-        texts = [text for _key, text in available]
-        spans = {}
-        steps = [0.0] * (len(keys) + 1)
-        covered = [0] * (len(keys) + 1)
-        for advisory in package.advisories.values():
-            value = _value(advisory)
-            spans[advisory.id] = _spans(keys, advisory.bounds)
-            for start, end in spans[advisory.id]:
-                steps[start] += value
-                steps[end] -= value
-                covered[start] += 1
-                covered[end] -= 1
-        total, count, risk, clean = 0.0, 0, [], None
-        for index in range(len(keys)):
-            total += steps[index]
-            count += covered[index]
-            risk.append(round(total, 6))
-            if count == 0:
-                clean = available[index]
-        order = sorted(range(len(keys)), key=lambda i: (risk[i], -i))
-        package.ranking = keys, spans, clean, order, texts
-    return package.ranking
-
-
-def _overlap(left, right):
-    return [
-        (max(a, c), min(b, d))
-        for a, b in left
-        for c, d in right
-        if max(a, c) < min(b, d)
-    ]
-
-
-def _spans(keys, bounds):
-    """The advisory's ranges as merged, non-overlapping slices of the release list."""
-    spans = []
-    for introduced, fixed in bounds:
-        start = 0 if introduced is None else _first_at_least(keys, introduced)
-        end = len(keys) if fixed is None else _first_at_least(keys, fixed)
-        if start < end:
-            spans.append((start, end))
-    spans.sort()
-    merged = []
-    for start, end in spans:
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _first_at_least(keys, version):
-    index = bisect_right(keys, version)
-    return index - 1 if index and keys[index - 1] == version else index
