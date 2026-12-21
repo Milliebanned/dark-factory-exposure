@@ -45,3 +45,15 @@ quarters the loss equals the starting policy's on every seed: standard 601-632, 
 shared and staggered 601-632 + 7300-7331 (64 each): 0 above, 0 below (score 0, a tie). Cost: small fleets no longer
 gain (mean was 18 before). Fleets of 31-59 deployments keep the planner (rate above baseline about 3% at 40).
 Default size is unchanged (not rerun: the code path is the same).
+
+## Gate moved to 59 deployments (R42: held fleets may be any size up to 300)
+
+Planner vs the starting policy (starting.py), standard profile, 60 seeds each (10000-10059), teams 3,
+packages n/2+10, advisories 3n, 90 days; "above" = loss over the starting policy's:
+- 35 deployments: 1 of 60 above (+0.8%), planner mean gain 27.1
+- 40: 2 of 60 above (+6.5%, +15.6%), mean gain 29.0
+- 45: 0 of 60, mean gain 37.1
+- 50: 1 of 60 above (+3.4%), mean gain 39.6
+- 59: 0 of 60, mean gain 50.4
+Earlier runs (other seeds): 60 deployments 0/36, 80 deployments 0/16, default size (200) 0 above in 18 reviewer quarters.
+Rule from the lead: any size with an above-baseline quarter gets the starting policy; so SMALL_FLEET = 59.

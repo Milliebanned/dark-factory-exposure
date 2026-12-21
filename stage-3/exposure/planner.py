@@ -37,7 +37,7 @@ OVERDUE_SOON = 2.0
 WAIT_OFFSET = 30
 HISTORY_DISCOUNT = 0.3
 LONGEST_WAIT = 60
-SMALL_FLEET = 30  # a fleet this small gets the starting policy, see plan()
+SMALL_FLEET = 59  # a fleet this small gets the starting policy, see plan()
 AHEAD_HISTORY = 1  # a package moves ahead only after an advisory has covered some release of it
 
 CLOSING, AHEAD = 0, 1  # options that close something are all bought before any other
@@ -49,8 +49,9 @@ def plan(state, day, slots):
     On a fleet of SMALL_FLEET deployments or fewer the plan is the starting policy's: with
     slots to spare for nearly every exposure the order of buying hardly matters, what is
     left is a bet on which release the next advisory will cover, and a plan that differs
-    from the starting policy loses that bet on about one quarter in ten without winning it
-    by enough on the others. Larger fleets get the planner below.
+    from the starting policy loses that bet on about one quarter in ten at 20 deployments and
+    on a few in a hundred up to 50, without winning it by enough on the others. Larger fleets
+    get the planner below.
     """
     if slots == 0:
         return []
