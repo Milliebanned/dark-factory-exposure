@@ -24,6 +24,7 @@ class Resolver:
         self.now = running  # package -> index of the release it runs
         self.usable = {}  # newer, offered releases that require nothing absent
         self.requirers = {}  # package -> running packages some release of which requires it
+        self.near = {}
         for name, index in running.items():
             table = catalog.table(name)
             mask = table.offered & ~((2 << index) - 1)
@@ -39,10 +40,13 @@ class Resolver:
 
     def neighbours(self, name):
         """The packages whose allowed releases can depend on what `name` moves to."""
-        found = set(self.requirers.get(name, ()))
-        table = self.catalog.table(name)
-        for own in range(self.now[name], len(table.keys)):
-            found.update(needed for needed, _spans in table.lists[own] if needed in self.now)
+        found = self.near.get(name)
+        if found is None:
+            found = set(self.requirers.get(name, ()))
+            table = self.catalog.table(name)
+            for own in range(self.now[name], len(table.keys)):
+                found.update(needed for needed, _spans in table.lists[own] if needed in self.now)
+            self.near[name] = found
         return found
 
     def alone(self, planned, name, index):

@@ -198,6 +198,8 @@ class _Plan:
     def _buy(self, tier):
         """Buy options of one tier, best first, until the slots or the options run out."""
         self.heap, self.groups, self.in_groups = [], {}, {}
+        if self.remaining <= 0:
+            return
         by_id = {dep.id: dep for dep in self.deps}
         for dep in self.deps:
             for name in dep.running:
@@ -276,7 +278,7 @@ class _Plan:
         if single is not None:
             options.append({name: single})
         best = info.rank(ranked[0])[0]
-        if single is None or info.rank(single)[0] > best:
+        if single is None:
             top = sum(1 << index for index in ranked if info.rank(index)[0] == best)
             for targets in (top, info.closing_from(current)):
                 found = dep.bundle(name, targets, self.remaining)

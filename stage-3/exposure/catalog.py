@@ -50,7 +50,7 @@ class Catalog:
 
     def needs(self, name, index):
         """{required package: mask of its releases that will do} for one release."""
-        table = self.table(name)
+        table = self.tables.get(name) or self.table(name)
         found = table.needs[index]
         if found is None:
             found = table.needs[index] = {
