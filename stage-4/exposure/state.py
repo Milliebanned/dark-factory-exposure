@@ -44,7 +44,8 @@ class Deployment:
         self.listing = {}  # cached sorted advisory ids by ecosystem, see queries.exposures
         self.via = None  # cached top-level packages, see topology.via
         self.history = ([], [])  # (days, entries), see history
-        self.accepts = {}  # advisory_id -> [(from, until)] of accepted risk
+        self.accepts = {}
+        self.numbered = None  # (packages, their numbers), see State._numbered
 
     def frozen(self, day):
         return any(first <= day <= last for first, last in self.freezes)
@@ -266,6 +267,16 @@ class State:
             self.numbers[value] = number
         return number
 
+    def _numbered(self, deployment):
+        """The numbers of what the deployment runs, kept while it runs the same."""
+        held = deployment.numbered
+        if held is None or held[0] != deployment.packages:
+            held = deployment.numbered = (
+                dict(deployment.packages),
+                tuple(self._number(item) for item in deployment.packages.items()),
+            )
+        return held[1]
+
     def _remember(self, deployment, day):
         """The deployment as it stands, as its entry for the end of `day`."""
         exposures = []
@@ -275,7 +286,7 @@ class State:
             deployment.criticality,
             deployment.windows,
             deployment.last_scan_day,
-            tuple(self._number(item) for item in deployment.packages.items()),
+            self._numbered(deployment),
             tuple(exposures),
         )
         days, entries = deployment.history
@@ -299,8 +310,10 @@ class State:
 
     def _settle(self, deployment, advisory, day):
         """Open or close the deployment's exposure to one advisory, as of `day`. True if it changed."""
-        holding = self._holds(deployment, advisory)
         open_now = advisory.id in deployment.exposures
+        if not open_now and advisory.package not in deployment.packages:
+            return False
+        holding = self._holds(deployment, advisory)
         if holding and not open_now:
             deployment.exposures[advisory.id] = (day, fix_by(advisory.severity, day))
         elif open_now and not holding:
@@ -312,10 +325,12 @@ class State:
 
     def _event_scan(self, day, value):
         deployment = self.deployments[value["deployment_id"]]
-        before = set(deployment.packages)
+        before = deployment.packages
         deployment.packages = value["packages"]
         deployment.last_scan_day = day if deployment.last_scan_day is None else max(deployment.last_scan_day, day)
-        for name in before | set(deployment.packages):
+        for name in before.keys() | deployment.packages.keys():
+            if before.get(name) == deployment.packages.get(name):
+                continue  # the same release: what it holds is settled already
             package = self.packages.get(name)
             for advisory in (package.advisories.values() if package else ()):
                 self._settle(deployment, advisory, day)
