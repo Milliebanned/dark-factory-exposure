@@ -1,11 +1,17 @@
 # FACTORY.md: how this repository was built
 
 Four seats worked in one BAND room, coordinated by a lead. No human wrote or edited product code. The owner sent one
-dispatch message (job message, 2026-12-20 10:10 UTC) and afterwards **10 more messages**, all in `room.json`: seven
+dispatch message (job message, 2026-12-20 10:10 UTC) and afterwards **11 more messages**, ten of them in `room.json`: seven
 restarts (`@lead continue`) after usage-limit stops or quiet periods (2026-12-20 15:27 and 05:37 UTC, 2026-12-21
 10:37, 12:22, 13:24, 13:32 and 15:39 UTC) and three questions to the lead (2026-12-21 14:03, 14:22 and 14:45 UTC: why
 the reviewer was slow, a status check, a time check). None gave an instruction, hint or decision about the work. At
-16:27 UTC on 2026-12-21 the owner stopped all agents to leave time to submit. All times in this file are UTC unless
+16:27 UTC on 2026-12-21 the owner stopped all agents, because the owner's assistant had wrongly given the submission
+deadline as 17:00 UTC on 2026-12-21. The deadline is 17:00 UTC on 2026-12-22. The owner resumed the agents on 2026-12-22 at about
+13:49 UTC; the lead still believed the deadline had passed and refused to change the repository, so the owner sent the
+eleventh message (13:52 UTC): a correction of that fact plus `continue`, with no instruction about the work. The reviewer
+did not start after the resume, so the owner pressed Resume agents once more at about 14:15 UTC. The owner stopped all
+agents for good at about 16:27 UTC on 2026-12-22. `room.json` is the room export taken at the first stop (it ends
+2026-12-21 16:27 UTC); the export of the second part failed, so that part is recorded by the git history only. All times in this file are UTC unless
 stated. The lead wrote this file and the README; the owner's assistant filled the marked gaps and corrected the human
 input paragraph after the agents were stopped, and committed them in a final commit.
 
@@ -74,10 +80,19 @@ Stage 3 opened 05:38 on 2026-12-21 after the second capacity stop. Candidates `1
 `994c361`, `0f85587` and later. The reviewer blocked three candidates on the objective (`1045332`, `4f6ca48`,
 `0f85587`: a seed above the starting policy's loss) and corrected one of its own earlier verdicts (`994c361`) after finding
 a bug in its own driver. The builder's last fix is `fe3bd15` (14:53 UTC on 2026-12-21); the modeler's comparison on it matched
-on 50 of 50 seeds. The reviewer's verdict on `fe3bd15` was not delivered: the owner stopped the agents at 16:27 UTC. The
-stage-3 folder therefore has **no reviewer PASS**; the supplied checks pass at stage 3 in isolated mode on a fresh clone.
+on 50 of 50 seeds. After the resume on 2026-12-22 the reviewer delivered the verdict (`685372c`, 14:46 UTC): **PASS on the covered
+part**, and the lead froze stage 3 at `fe3bd15` (`notes/stage-3/accepted.md`). Left open by that verdict: the builder's
+heavy linked 59-deployment fleet was not reproduced by the reviewer (0.55 s alone, 0.88 s under load by the builder's
+measure), and plants, 100 deployments and the stage-2 suites were not rerun on this revision.
 
-Stage 4 was not started.
+Stage 4 opened at 14:47 UTC on 2026-12-22. The builder's candidates are `efa49b0` (15:07) and `125d1ed` (15:29). On both,
+the modeler's reference model matched on 50 of 50 seeds, and the shipped checks in isolated mode claim stage 4 (all four
+stages pass). At 16:22 UTC the reviewer **blocked `125d1ed`**: a late scan takes about 15 s at the full data volume
+(300 deployments, 180 days), against the 1 s limit, because the service reloads the whole store after each late scan; the
+largest quarters of the stage-4 profile break the same way. The reviewer found the quarters of 20 to 100 deployments clean
+and its `contract4` suite passed 159 checks. The builder had an unfinished fix when the agents were stopped
+(about 16:27 UTC); it is **not committed** (it was never reviewed or tested), so `stage-4/` is the blocked `125d1ed`.
+The reviewer's full stage-4 verdict was never written. **Stage 4 is built but not reviewer-accepted.**
 
 ## Capacity stops and how they were handled
 
@@ -97,10 +112,11 @@ Stage 4 was not started.
 
 ## Open at the end
 
-- Stage 3 is not reviewer-accepted: last candidate `fe3bd15` was unreviewed when the agents were stopped. Stage 4 was not started.
+- Stage 3 is reviewer-accepted (PASS on the covered part, see above). Stage 4 is not: the reviewer blocked `125d1ed` on a late-scan time of about 15 s at full volume, and the agents were stopped before a fix.
 - Small fleets (up to 59 deployments) follow the starting policy exactly, so those quarters score about 0, not below.
-- Human input: 1 dispatch, 7 restarts and 3 questions (see the top of this file and `room.json`).
-- Tokens (Claude seats, `usage.json`): 1.16 M output, 174 M cache-read, 5.5 M cache-write, all `claude-sonnet-5-5`, on one
+- Human input: 1 dispatch, 7 restarts, 3 questions and 1 deadline correction with `continue`, plus two Resume-agents button presses and two Stop-agents button presses (see the top of this file).
+- About 24 hours of the run were lost because the owner's assistant gave the wrong deadline date; this was not the agents' doing.
+- Tokens (Claude seats, `usage.json`): 1.32 M output, 211 M cache-read, 6.4 M cache-write, all `claude-sonnet-5-5`, on one
   subscription (no per-run bill). The modeler ran on OpenCode Zen's free tier ($0; usage not metered by Band).
 - The Claude seats start through a wrapper (`claude-seat`) that points Claude Code at its own config folder so no personal
   skills or memory are loaded. That folder holds Anthropic's account-synced built-in skills (documents, research); no seat used them.
