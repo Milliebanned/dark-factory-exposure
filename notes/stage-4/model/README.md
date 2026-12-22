@@ -42,9 +42,9 @@ Model-vs-model seeds 1-5 pass (376 steps each) at this commit.
 - `known` cutoff is by acceptance order of requests (highest accepted day / history of requests),
   not by the logical `day` field of a late scan. With late scans accepted after a later-day
   request, they are therefore hidden by a `known` that is below the later request's day.
-- For a flag with neither `since` nor withdrawal, the model checks `withdrawn` then
-  `already_exploited` then `before_publication` as ordered in R45/requirements; if product uses
-  a different 409 code precedence the driver will report it.
+- R47-R50 are applied: a late scan answers with the current deployment record; accepted
+  exposures stay in lists/counts with weight and overdue 0; a closed exposure that holds again
+  is a new exposure; flag refusal order is withdrawn, before_publication, already_exploited.
 - Stage-3 import floor: model supports legacy stage-1..3 export payloads (`from_payload`
   reconstructs events and sets `history_floor` to the legacy highest day); the driver's own
   leg is stage-4 export -> stage-4 import, so a separate stage-3 import probe is left for the

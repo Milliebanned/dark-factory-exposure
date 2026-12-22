@@ -1730,12 +1730,12 @@ def bind_handlers():
                 response = (409, {"error": {"code": "withdrawn", "message": "refused"}})
                 app.record_idem(marker, *response)
                 return response
-            if record["exploited_day"] is not None:
-                response = (409, {"error": {"code": "already_exploited", "message": "refused"}})
-                app.record_idem(marker, *response)
-                return response
             if STAGE >= 4 and since is not None and since < record["published_day"]:
                 response = (409, {"error": {"code": "before_publication", "message": "refused"}})
+                app.record_idem(marker, *response)
+                return response
+            if record["exploited_day"] is not None:
+                response = (409, {"error": {"code": "already_exploited", "message": "refused"}})
                 app.record_idem(marker, *response)
                 return response
             exploited_day = since if since is not None else day

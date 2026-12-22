@@ -837,6 +837,9 @@ class Driver:
         self.expect("s4-flag-A6-get", "GET", "/advisories/A6", token=ops, status=200)
         self.expect("s4-flag-A6-again", "POST", "/advisories/A6/exploited", {"day": h, "since": h}, token=feed, headers={"Idempotency-Key": "s4-flag-A6-2"}, status=409)
         self.expect("s4-flag-A6-replay", "POST", "/advisories/A6/exploited", {"day": h, "since": h}, token=feed, headers={"Idempotency-Key": "s4-flag-A6"}, status=200)
+        if h > 0:
+            # R50: before_publication is checked before already_exploited
+            self.expect("s4-flag-A6-before-already", "POST", "/advisories/A6/exploited", {"day": h, "since": h - 1}, token=feed, headers={"Idempotency-Key": "s4-flag-A6-before-already"}, status=409)
         for label, val in [("gt", h + 1), ("neg", -1), ("bool", True), ("str", "3"), ("float", 3.0)]:
             self.expect("s4-flag-bad-" + label, "POST", "/advisories/A5/exploited", {"day": h, "since": val}, token=feed, headers={"Idempotency-Key": "s4-flag-bad-" + label}, status=422)
         self.expect("s4-flag-extra", "POST", "/advisories/A5/exploited", {"day": h, "since": 0, "x": 1}, token=feed, headers={"Idempotency-Key": "s4-flag-extra"}, status=422)
