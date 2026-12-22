@@ -1897,7 +1897,7 @@ def bind_handlers():
                 dep["last_scan_day"] = day
                 app.state.reconcile_deployment(dep_id, day)
                 app.bump_day(day)
-            response = (200, {"deployment": app.state.deployment_record(dep_id, day)})
+            response = (200, {"deployment": app.state.deployment_record(dep_id, app.state.highest_day)})
             app.record_idem(marker, *response)
             return response
         if len(segments) == 3 and segments[2] == "changes" and method == "POST":
