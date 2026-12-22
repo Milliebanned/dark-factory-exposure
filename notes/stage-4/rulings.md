@@ -48,3 +48,7 @@ R43. Export and import timing failures of `fe3bd15` in three `maxload3` runs at 
 R44. A late scan (day up to 14 below the highest accepted day) is accepted with 200 and never lowers the highest accepted day. A scan more than 14 below it is 409 stale_time; every other state-changing request keeps §3 (any day below the highest is 409 stale_time). Repeats of §12 are recognised before the stale check.
 R45. Amendments: `ranges` as §7 (1 to 10 ranges, each valid), `severity` as §7, at least one of them, no other field. Check order as §4: token, role, path (unknown advisory 404), body 422, key reuse, stale_time, then the state (withdrawn advisory is 409 withdrawn). Same order for withdrawal and the flag.
 R46. An amendment applies to every moment from its day on, as "at a moment" in the requirements; exposures it opens or closes do so on the amendment's day, and the fix_by of open exposures follows the severity on the day read.
+R47. A late scan's 200 answer shows the packages the deployment runs now (as GET /deployments/{id} does), not the packages as of the scan's day.
+R48. Accepted exposures stay open: they count in open_exposures, exploited_open and `exposures` lists; only overdue and weight (risk) go to 0 (ledger line 139).
+R49. An exposure that closes and holds again, including through an amendment, is a new exposure whose opened_day is the day it holds again (§9, "Exposures over time").
+R50. Check order on POST /advisories/{id}/exploited after the body check: 409 withdrawn, then 409 before_publication, then 409 already_exploited.
