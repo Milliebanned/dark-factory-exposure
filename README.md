@@ -15,7 +15,7 @@ BAND room; see `FACTORY.md` for who they are and how the work moved.
 | `stage-4/` | Stage 3 carried forward plus amendments, withdrawals, `since`, late scans, known, acceptances. Candidate `125d1ed`: the supplied checks pass at stage 4 in isolated mode and the modeler matched on 50 of 50 seeds, but the **reviewer blocked it** (late scan about 15 s at full volume against the 1 s limit). **Not reviewer-accepted.** |
 | `notes/stage-N/` | Per stage: the ledger (one numbered line per testable statement), rulings, the reviewer's check list and verdicts, the modeler's reference model and findings, builder seeds, blockers and the acceptance record. |
 | `mandates/` | One file per seat, copied unchanged from the live mandate. |
-| `room.json`, `usage.json` | The BAND room transcript up to the first stop (2026-12-21 16:27 UTC), unchanged, and the Claude seats' token usage. |
+| `room.json`, `usage.json` | The full BAND room transcript (to the final stop, 2026-12-22 16:27 UTC), unchanged, and the Claude seats' token usage. |
 | `FACTORY.md` | The factory: seats, models, flow, what was caught, cost, capacity stops. |
 
 Each stage folder is a complete service with its own `Dockerfile`, `RUN.md` and source. Frozen

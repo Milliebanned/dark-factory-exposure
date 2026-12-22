@@ -1,17 +1,17 @@
 # FACTORY.md: how this repository was built
 
 Four seats worked in one BAND room, coordinated by a lead. No human wrote or edited product code. The owner sent one
-dispatch message (job message, 2026-12-20 10:10 UTC) and afterwards **11 more messages**, ten of them in `room.json`: seven
+dispatch message (job message, 2026-12-20 10:10 UTC) and afterwards **11 more messages**, all in `room.json`: seven
 restarts (`@lead continue`) after usage-limit stops or quiet periods (2026-12-20 15:27 and 05:37 UTC, 2026-12-21
 10:37, 12:22, 13:24, 13:32 and 15:39 UTC) and three questions to the lead (2026-12-21 14:03, 14:22 and 14:45 UTC: why
 the reviewer was slow, a status check, a time check). None gave an instruction, hint or decision about the work. At
 16:27 UTC on 2026-12-21 the owner stopped all agents, because the owner's assistant had wrongly given the submission
 deadline as 17:00 UTC on 2026-12-21. The deadline is 17:00 UTC on 2026-12-22. The owner resumed the agents on 2026-12-22 at about
 13:49 UTC; the lead still believed the deadline had passed and refused to change the repository, so the owner sent the
-eleventh message (13:52 UTC): a correction of that fact plus `continue`, with no instruction about the work. The reviewer
+eleventh message (13:52 UTC), also in `room.json`: a correction of that fact plus `continue`, with no instruction about the work. The reviewer
 did not start after the resume, so the owner pressed Resume agents once more at about 14:15 UTC. The owner stopped all
-agents for good at about 16:27 UTC on 2026-12-22. `room.json` is the room export taken at the first stop (it ends
-2026-12-21 16:27 UTC); the export of the second part failed, so that part is recorded by the git history only. All times in this file are UTC unless
+agents for good at about 16:27 UTC on 2026-12-22. `room.json` is the full room export, taken after the final stop
+(it covers 2026-12-20 to 2026-12-22 16:27 UTC). All times in this file are UTC unless
 stated. The lead wrote this file and the README; the owner's assistant filled the marked gaps and corrected the human
 input paragraph after the agents were stopped, and committed them in a final commit.
 
