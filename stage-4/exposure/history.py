@@ -80,12 +80,13 @@ def at(state, deployment_id, day):
     criticality, windows, last_scan_day, items, exposures = entries[bisect.bisect_right(days, day) - 1]
     found = Deployment(deployment_id)
     found.team_id = current.team_id
+    found.accepts = current.accepts
     found.criticality, found.windows, found.last_scan_day = criticality, windows, last_scan_day
     found.packages = dict(state.names[number] for number in items)
     for position in range(0, len(exposures), 2):
         advisory_id = state.names[exposures[position]][0]
         opened = exposures[position + 1]
-        found.exposures[advisory_id] = (opened, fix_by(state.advisories[advisory_id].severity, opened))
+        found.exposures[advisory_id] = (opened, fix_by(state.advisories[advisory_id].severity_on(day), opened))
     return found
 
 

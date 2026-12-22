@@ -13,13 +13,13 @@ from .state import KINDS, State
 from .storage import canonical
 from .validation import parse_json
 
-FORMAT = "exposure-export-3"
+FORMAT = "exposure-export-4"
 # Exports of the earlier stages have the same shape. Their records hold less: no
 # requirements and no history, and at stage 1 no ecosystem, yank or freeze.
-ACCEPTED = (FORMAT, "exposure-export-2", "exposure-export-1")
+ACCEPTED = (FORMAT, "exposure-export-3", "exposure-export-2", "exposure-export-1")
 
 _HEAD = b'{"data":'
-_TAIL = re.compile(rb',"digest":"([0-9a-f]{64})","format":"(exposure-export-[123])"\}\s*\Z')
+_TAIL = re.compile(rb',"digest":"([0-9a-f]{64})","format":"(exposure-export-[1234])"\}\s*\Z')
 
 
 def export(records, replies):
@@ -40,7 +40,9 @@ def restore(raw):
         state = State()
         state.apply(records)
         if made_by != FORMAT:
-            added = history.seal(state)
+            added = [("meta", "import", state.day)]
+            if made_by != "exposure-export-3":
+                added = [*history.seal(state), *added]  # an older document has no history to read
             state.apply(added)
             records += added
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):

@@ -8,8 +8,7 @@ State refusals are raised as ApiError.
 from . import packages, planner, views
 from .errors import conflict, not_found
 from .packages import identity
-from .risk import fix_by
-from .state import Advisory, deployment_record
+from .state import Advisory, without_accepted
 from .tokens import digest
 from .versions import parse
 
@@ -64,64 +63,88 @@ def advisory(state, body, _target):
         "likelihood": body["likelihood"],
         "published_day": day,
         "exploited_day": None,
+        "amended_day": None,
+        "withdrawn_day": None,
     }
     published = Advisory(advisory_id, record)
-    records = [("advisory", advisory_id, record)]
-    opened = {"opened_day": day, "fix_by": fix_by(published.severity, day)}
-    for deployment in state.deployments.values():
-        running = deployment.packages.get(published.package)
-        if running is not None and published.contains(parse(ecosystem, running)):
-            records.append(("exposure", f"{deployment.id}/{advisory_id}", opened))
-    return 201, {"advisory": views.advisory(published)}, records
+    event = {"op": "advisory", "day": day, "advisory_id": advisory_id, "record": record}
+    return 201, {"advisory": views.advisory(published)}, [("ev", None, event)]
+
+
+def _live(state, advisory_id):
+    current = state.advisories[advisory_id]
+    if current.withdrawn_day is not None:
+        raise conflict("withdrawn")
+    return current
 
 
 def exploited(state, body, advisory_id):
-    current = state.advisories[advisory_id]
+    current = _live(state, advisory_id)
+    since = body.get("since", body["day"])
+    if since < current.published_day:
+        raise conflict("before_publication")
     if current.exploited_day is not None:
         raise conflict("already_exploited")
-    record = {**current.record(), "exploited_day": body["day"]}
-    answer = {"advisory": views.advisory_record(advisory_id, record)}
-    return 200, answer, [("advisory", advisory_id, record)]
+    record = {**current.record(), "exploited_day": since}
+    event = {"op": "exploited", "day": body["day"], "advisory_id": advisory_id, "since": since}
+    return 200, {"advisory": views.advisory_record(advisory_id, record)}, [("ev", None, event)]
+
+
+def amend(state, body, advisory_id):
+    current = _live(state, advisory_id)
+    changes = {name: body[name] for name in ("ranges", "severity") if name in body}
+    record = {**current.record(), **changes, "amended_day": body["day"]}
+    event = {"op": "amend", "day": body["day"], "advisory_id": advisory_id, **changes}
+    return 200, {"advisory": views.advisory_record(advisory_id, record)}, [("ev", None, event)]
+
+
+def withdraw(state, body, advisory_id):
+    current = _live(state, advisory_id)
+    record = {**current.record(), "withdrawn_day": body["day"]}
+    event = {"op": "withdraw", "day": body["day"], "advisory_id": advisory_id}
+    return 200, {"advisory": views.advisory_record(advisory_id, record)}, [("ev", None, event)]
+
+
+def accept(state, body, caller):
+    deployment_id, advisory_id = body["deployment_id"], body["advisory_id"]
+    found = state.deployments.get(deployment_id)
+    if found is None or (caller["role"] == "team" and found.team_id != caller["team_id"]):
+        raise not_found("unknown deployment")
+    if advisory_id not in found.exposures:
+        raise conflict("not_exposed")
+    event = {"op": "accept", "day": body["day"], "deployment_id": deployment_id, "advisory_id": advisory_id,
+             "from": body["day"], "until": body["until"]}
+    answer = {"acceptance": {"deployment_id": deployment_id, "advisory_id": advisory_id,
+                             "from": body["day"], "until": body["until"]}}
+    return 201, answer, [("ev", None, event)]
 
 
 def scan(state, body, deployment_id):
     day = body["day"]
-    running, keys = {}, {}
+    running = {}
     for entry in body["packages"]:
         name, version = _named(entry)
         if (name, version) not in state.releases:
             raise conflict("unknown_release")
-        running[name], keys[name] = entry["version"], version
-
-    holding = {}
-    for name, version in keys.items():
-        for advisory_id, found in state.packages[name].advisories.items():
-            if found.contains(version):
-                holding[advisory_id] = found
-
+        running[name] = entry["version"]
     deployment = state.deployments[deployment_id]
-    records = [("deployment", deployment_id, deployment_record(deployment, packages=running, last_scan_day=day))]
-    for advisory_id in deployment.exposures:
-        if advisory_id not in holding:
-            records.append(("exposure", f"{deployment_id}/{advisory_id}", None))
-    for advisory_id, found in holding.items():
-        if advisory_id not in deployment.exposures:
-            opened = {"opened_day": day, "fix_by": fix_by(found.severity, day)}
-            records.append(("exposure", f"{deployment_id}/{advisory_id}", opened))
-
+    last = deployment.last_scan_day
+    latest = last is None or day >= last
+    shown = running if latest else deployment.packages
     answer = views.deployment(deployment)
-    answer["packages"] = views.running(running)
-    answer["last_scan_day"] = day
-    return 200, {"deployment": answer}, records
+    answer["packages"] = views.running(shown)
+    answer["last_scan_day"] = day if latest else last
+    event = {"op": "scan", "day": day, "deployment_id": deployment_id, "packages": running}
+    return 200, {"deployment": answer}, [("ev", None, event)]
 
 
 def change(state, body, deployment_id):
     deployment = state.deployments[deployment_id]
     changes = {name: body[name] for name in ("criticality", "windows") if name in body}
-    record = deployment_record(deployment, **changes)
     answer = views.deployment(deployment)
     answer.update(changes)
-    return 200, {"deployment": answer}, [("deployment", deployment_id, record)]
+    event = {"op": "change", "day": body["day"], "deployment_id": deployment_id, **changes}
+    return 200, {"deployment": answer}, [("ev", None, event)]
 
 
 def new_token(state, body, _target):
@@ -149,5 +172,7 @@ def plan(state, body, _target):
     day, slots = body["day"], body["slots"]
     if day in state.planned_days:
         raise conflict("already_planned")
-    made = {"day": day, "slots": slots, "upgrades": planner.plan(state, day, slots)}
+    with without_accepted(state, day):
+        upgrades = planner.plan(state, day, slots)
+    made = {"day": day, "slots": slots, "upgrades": upgrades}
     return 201, {"plan": made}, [("plan", str(day), {"slots": slots})]

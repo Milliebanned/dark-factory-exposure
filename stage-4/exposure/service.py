@@ -5,12 +5,15 @@ import sqlite3
 import threading
 
 from . import bodies, commands, history, queries, transfer, validation, versions
+from .state import accepted_until  # noqa: F401
 from .errors import ApiError, conflict, invalid, not_found
 from .state import State
 from .storage import Store, canonical
 from .tokens import digest
 
 PAST_DAYS = 400  # past-day summaries kept between writes
+LATE = 14  # how many days below the highest a scan may be dated
+WAS_KNOWN = 8  # states as known on an earlier day, kept between writes
 
 
 class Service:
@@ -23,6 +26,7 @@ class Service:
         self.version = 0  # counts committed changes
         self.exported = None  # (version, document)
         self.past = (-1, {})  # (version, {day: summary}) of past-day summaries
+        self.was = {}  # (version, first request not known yet) -> State
         self._reload()
 
     def _reload(self):
@@ -75,6 +79,31 @@ class Service:
                 return day
         raise invalid("as_of must be a day that can be read")
 
+    def _known(self, query, as_of):
+        """The state as it was known at the end of the day `known` names, or the current one."""
+        text = query.get("known")
+        if text is None:
+            return self.state
+        if as_of is None or not (text.isascii() and text.isdigit() and len(text.lstrip("0")) <= 30):
+            raise invalid("known needs as_of and a day")
+        day = int(text)
+        if not max(as_of, self.state.imported) <= day <= self.state.day:
+            raise invalid("known must be a day from as_of to the highest accepted day")
+        later = next((seq for seq, high in self.state.marks if high > day), None)
+        if later is None:
+            return self.state
+        key = (self.version, later)
+        if key not in self.was:
+            if len(self.was) >= WAS_KNOWN:
+                self.was.clear()
+            replay = State()
+            replay.apply(
+                row for row in self.store.load()
+                if not (row[0] in ("ev", "mark") and int(row[1]) >= later)
+            )
+            self.was[key] = replay
+        return self.was[key]
+
     def get_deployment(self, authorization, deployment_id, query):
         with self.lock:
             caller = self.authenticate(authorization, ("ops", "team"))
@@ -95,16 +124,20 @@ class Service:
             if ecosystem is not None and ecosystem not in versions.ECOSYSTEMS:
                 raise invalid("unknown ecosystem")
             as_of = self._as_of(query)
+            state = self._known(query, as_of)
             deployment_id = query.get("deployment_id")
             if deployment_id is not None:
                 self.visible_deployment(caller, deployment_id)
             team_id = caller["team_id"] if caller["role"] == "team" else None
-            return queries.exposures(self.state, team_id, deployment_id, ecosystem, limit, after, as_of)
+            return queries.exposures(state, team_id, deployment_id, ecosystem, limit, after, as_of)
 
     def get_summary(self, authorization, query):
         with self.lock:
             self.authenticate(authorization, ("ops",))
             as_of = self._as_of(query)
+            state = self._known(query, as_of)
+            if state is not self.state:
+                return queries.summary(state, as_of)
             if as_of is None:
                 return queries.summary(self.state)
             version, days = self.past
@@ -135,18 +168,21 @@ class Service:
 
         with self.lock:
             held = self.authenticate(authorization, roles)
-            if operation == "exploited":
+            if operation in ("exploited", "amend", "withdraw"):
                 self._require_advisory(target)
             elif operation in ("scan", "change"):
                 self.visible_deployment(held, target)
             if unreadable is not None:
                 raise invalid(unreadable)
-            check(body)
+            if operation == "amend":
+                check(body, self.state.advisories[target].ecosystem)
+            else:
+                check(body)
             if key is None or not 1 <= len(key) <= 200:
                 raise invalid("Idempotency-Key must be 1 to 200 characters")
 
             caller = held["role"] if held["team_id"] is None else f"team:{held['team_id']}"
-            if operation == "freeze":
+            if operation in ("freeze", "accept"):
                 target = held  # which deployments it may name depends on who asks
             fingerprint = hashlib.sha256(canonical(body).encode("ascii")).hexdigest()
             earlier = self.store.reply(caller, key)
@@ -155,18 +191,31 @@ class Service:
                     raise conflict("idempotency_key_reuse")
                 return earlier[2], earlier[3]
 
+            late = False
             try:
-                if body["day"] < self.state.day:
+                day = body["day"]
+                if operation == "scan":
+                    late = day < self.state.day
+                    if day < max(self.state.day - LATE, self.state.imported):
+                        raise conflict("stale_time", "day is too old for a scan")
+                elif day < self.state.day:
                     raise conflict("stale_time", "day is older than one already accepted")
                 status, answer, records = command(self.state, body, target)
-                records = [*history.extend(self.state, records, body["day"]), ("meta", "day", body["day"])]
+                seq = self.state.seq + 1
+                records = [(kind, key if kind != "ev" else f"{seq:012d}", value) for kind, key, value in records]
+                if day > self.state.day:
+                    records.append(("mark", f"{seq:012d}", day))
+                records += [("meta", "seq", seq), ("meta", "day", max(day, self.state.day))]
             except ApiError as refusal:
                 status, answer, records = refusal.status, refusal.body(), []
             text = canonical(answer)
             self.store.commit(records, (caller, key, path, fingerprint, status, text))
             self._changed()
             try:
-                self.state.apply(records)
+                if late and records:
+                    self._reload()  # it belongs before requests already applied
+                else:
+                    self.state.apply(records)
             except Exception:
                 self._reload()
                 raise
@@ -199,7 +248,6 @@ class Service:
             )
             for entry in body["deployments"]
         ]
-        records = history.extend(State(), records, 0)
         state = State()
         state.apply(records)
         with self.lock:
@@ -211,6 +259,7 @@ class Service:
         self.version += 1
         self.exported = None
         self.past = (-1, {})
+        self.was = {}
 
     def export(self):
         with self.exporting:
@@ -236,6 +285,9 @@ WRITES = {
     "yank": (commands.yank, bodies.yank, ("feed",)),
     "advisory": (commands.advisory, bodies.advisory, ("feed",)),
     "exploited": (commands.exploited, bodies.exploited, ("feed",)),
+    "amend": (commands.amend, bodies.amendment, ("feed",)),
+    "withdraw": (commands.withdraw, bodies.withdrawal, ("feed",)),
+    "accept": (commands.accept, bodies.acceptance, ("ops", "team")),
     "scan": (commands.scan, bodies.scan, ("scanner",)),
     "change": (commands.change, bodies.change, ("ops",)),
     "freeze": (commands.freeze, bodies.freeze, ("ops", "team")),

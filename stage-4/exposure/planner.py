@@ -162,7 +162,8 @@ class _Dep:
         closed, opened = info.move(current, target)
         gain = -sum(_value(a) for a in opened)
         for advisory in closed:
-            gain += _value(advisory) * _urgency(self.found.exposures[advisory.id][1], self.plan.day, self.wait)
+            if advisory.id in self.found.exposures:  # not one accepted for the day
+                gain += _value(advisory) * _urgency(self.found.exposures[advisory.id][1], self.plan.day, self.wait)
         if gain > 0:
             gain /= info.discount
         return self.found.criticality * gain * (WAIT_OFFSET + self.wait)

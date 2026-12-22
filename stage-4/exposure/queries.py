@@ -3,7 +3,8 @@
 import bisect
 
 from . import history, packages, topology, views
-from .risk import weight
+from .risk import weight_on
+from .state import accepted_until
 
 
 def deployment(state, deployment_id, as_of=None):
@@ -62,6 +63,7 @@ def _ordered(state, found, ecosystem):
 def _exposure(state, found, advisory_id, day):
     advisory = state.advisories[advisory_id]
     opened_day, fix_by = found.exposures[advisory_id]
+    accepted = accepted_until(found, advisory_id, day)
     return {
         "deployment_id": found.id,
         "advisory_id": advisory_id,
@@ -71,7 +73,8 @@ def _exposure(state, found, advisory_id, day):
         "opened_day": opened_day,
         "fix_by": fix_by,
         "exploited": _exploited(advisory, day),
-        "overdue": day > fix_by,
+        "overdue": day > fix_by and accepted is None,
+        "accepted_until": accepted,
     }
 
 
@@ -83,10 +86,12 @@ def summary(state, as_of=None):
     day = state.day if as_of is None else as_of
     open_exposures = overdue = exploited = risk = 0
     for found in state.deployments.values():
-        if as_of is None:
+        if as_of is None and not found.accepts:
             cached = found.summary
             if cached is None or day > cached[4]:
                 cached = found.summary = _totals(state, found, day)
+        elif as_of is None:
+            cached = _totals(state, found, day)
         else:
             cached = _totals(state, history.at(state, found.id, as_of), day)
         open_exposures += cached[0]
@@ -108,11 +113,12 @@ def _totals(state, found, day):
     good_until = float("inf")
     for advisory_id, (_opened, fix_by) in found.exposures.items():
         advisory = state.advisories[advisory_id]
-        if day > fix_by:
+        accepted = accepted_until(found, advisory_id, day) is not None
+        if day > fix_by and not accepted:
             overdue += 1
-        else:
+        elif not accepted:
             good_until = min(good_until, fix_by)
         if _exploited(advisory, day):
             exploited += 1
-        risk += weight(found.criticality, advisory, fix_by, day)
+        risk += weight_on(found.criticality, advisory.severity_on(day), advisory.exploited_day, fix_by, day, accepted)
     return len(found.exposures), overdue, exploited, risk, good_until

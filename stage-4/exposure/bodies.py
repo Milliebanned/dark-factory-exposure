@@ -48,8 +48,35 @@ def advisory(body):
 
 
 def exploited(body):
+    v.fields(body, ("day",), ("since",))
+    day = v.integer(body["day"])
+    if "since" in body:
+        v.integer(body["since"], 0, day)
+
+
+def amendment(body, ecosystem):
+    v.fields(body, ("day",), ("ranges", "severity"))
+    v.integer(body["day"])
+    if "ranges" not in body and "severity" not in body:
+        raise invalid("nothing to amend")
+    if "ranges" in body:
+        for entry in v.items(body["ranges"], 1, 10):
+            _range(ecosystem, entry)
+    if "severity" in body:
+        v.integer(body["severity"], 0, 100)
+
+
+def withdrawal(body):
     v.fields(body, ("day",))
     v.integer(body["day"])
+
+
+def acceptance(body):
+    v.fields(body, ("deployment_id", "advisory_id", "until", "day"))
+    v.identifier(body["deployment_id"])
+    v.identifier(body["advisory_id"])
+    day = v.integer(body["day"])
+    v.integer(body["until"], day)
 
 
 def scan(body):
